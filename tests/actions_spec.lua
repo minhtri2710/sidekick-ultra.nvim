@@ -957,6 +957,16 @@ describe("actions", function()
       expect.equality(cap.calls[2].msg:find("kaput-prompt", 1, true) ~= nil, true)
     end)
 
+    it("writes a file path relative to the window's directory, not the global one", function()
+      local sub = tmp .. "/sub"
+      vim.fn.mkdir(sub, "p")
+      vim.fn.writefile({ "x" }, sub .. "/a.lua")
+      vim.cmd("cd " .. vim.fn.fnameescape(tmp))
+      vim.cmd("edit " .. vim.fn.fnameescape(sub .. "/a.lua"))
+      vim.cmd("lcd " .. vim.fn.fnameescape(sub))
+      expect.equality(actions.render({ msg = "{file}" }), "@a.lua")
+    end)
+
     it("returns the rendered text without sending", function()
       attached({ "claude" })
       local text, err = actions.render({ msg = "{file|line}" })

@@ -1,6 +1,6 @@
 ---File locations in sent text. Sources build `Location` records; they are written in the target tool's style, and
----relative to the target session's directory, only when the text is sent (`format`), so a source knows neither. This module owns the record, its kinds, the
----styles, and what makes a buffer a file worth naming.
+---relative to the target session's directory, only when the text is sent (`format`), so a source knows neither. This
+---module owns the record, its kinds, the styles, and what makes a buffer a file worth naming.
 
 ---@alias sidekick_ultra.LocationStyle "plain"|"claude"|"escaped"
 
