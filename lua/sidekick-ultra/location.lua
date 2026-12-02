@@ -1,11 +1,11 @@
----File locations in sent text. Sources build `Location` records; they are written in the target tool's style only
----when the text is sent (`format`), so a source never knows the style. This module owns the record, its kinds, the
----styles, and what makes a buffer a file worth naming.
+---File locations in sent text. Sources build `Location` records; they are written in the target tool's style, and
+---relative to the target session's directory, only when the text is sent (`format`), so a source knows neither. This
+---module owns the record, its kinds, the styles, and what makes a buffer a file worth naming.
 
 ---@alias sidekick_ultra.LocationStyle "plain"|"claude"|"escaped"
 
 ---@class sidekick_ultra.Location
----@field path string path as shown after `@`
+---@field path string the file's absolute name (or `NO_NAME`); `text` writes it relative to the target's directory
 ---@field kind "file"|"line"|"position"
 ---@field r1? integer 1-based first row (line and position kinds)
 ---@field c1? integer 1-based first column (position kind)
@@ -99,22 +99,31 @@ local function relative(name, dir)
   end
 end
 
----The buffer's path as shown after `@`: relative to `cwd` when under it, else absolute.
+---The buffer's path for a record: its absolute name.
 ---@param buf integer
----@param cwd string
 ---@return string
-function M.path(buf, cwd)
+function M.path(buf)
   local name = vim.api.nvim_buf_get_name(buf)
-  if name == "" then
-    return M.NO_NAME
+  return name ~= "" and name or M.NO_NAME
+end
+
+---`path` as written after `@`: relative to `cwd` when under it, else as it is. Without a `cwd` (a target whose
+---directory is unknown) it stays absolute rather than relative to a guessed directory. NO_NAME is a marker, never a
+---file to resolve.
+---@param path string
+---@param cwd? string
+---@return string
+local function shown(path, cwd)
+  if not cwd or path == M.NO_NAME then
+    return path
   end
-  local rel = relative(name, cwd)
+  local rel = relative(path, cwd)
   if rel then
     return rel
   end
   -- /tmp vs /private/tmp: compare again with symlinks resolved.
-  local real_name, real_cwd = vim.uv.fs_realpath(name), vim.uv.fs_realpath(cwd)
-  return real_name and real_cwd and relative(real_name, real_cwd) or name
+  local real_path, real_cwd = vim.uv.fs_realpath(path), vim.uv.fs_realpath(cwd)
+  return real_path and real_cwd and relative(real_path, real_cwd) or path
 end
 
 local SAFE = "[^A-Za-z0-9/_.-]"
@@ -154,17 +163,18 @@ end
 ---  escaped: plain, with every unusual path character backslash-escaped
 ---@param loc sidekick_ultra.Location
 ---@param style? sidekick_ultra.LocationStyle
+---@param cwd? string the target's directory
 ---@return string
-function M.text(loc, style)
+function M.text(loc, style, cwd)
   style = style or M.DEFAULT_STYLE
+  local path = shown(loc.path, cwd)
   if style == "escaped" then
-    return "@" .. loc.path:gsub(ESCAPE, "\\%0") .. plain_suffix(loc)
+    return "@" .. path:gsub(ESCAPE, "\\%0") .. plain_suffix(loc)
   elseif style == "plain" then
-    return "@" .. loc.path .. plain_suffix(loc)
+    return "@" .. path .. plain_suffix(loc)
   end
 
-  local path = loc.path:find(SAFE) and ('"' .. loc.path .. '"') or loc.path
-  local text = "@" .. path
+  local text = "@" .. (path:find(SAFE) and ('"' .. path .. '"') or path)
   if loc.kind == "file" then
     return text
   end
@@ -184,11 +194,12 @@ end
 ---cannot carry it (argv cuts at NUL).
 ---@param segments (string|sidekick_ultra.Location)[]
 ---@param style? sidekick_ultra.LocationStyle
+---@param cwd? string the target's directory (see `text`)
 ---@return string
-function M.format(segments, style)
+function M.format(segments, style, cwd)
   local out = {}
   for i, segment in ipairs(segments) do
-    out[i] = type(segment) == "string" and segment or M.text(segment, style)
+    out[i] = type(segment) == "string" and segment or M.text(segment, style, cwd)
   end
   return (
     table.concat(out):gsub("[%z\1-\8\11-\31\127]", function(c)

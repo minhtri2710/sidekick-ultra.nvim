@@ -41,30 +41,44 @@ end
 function M.run(argv, opts)
   opts = opts or {}
   local timeout = opts.timeout_ms or M.DEFAULT_TIMEOUT_MS
-  local ok, proc = pcall(vim.system, argv, { text = true, stdin = opts.stdin, env = opts.env })
+  local res
+  local ok, proc = pcall(vim.system, argv, { text = true, stdin = opts.stdin, env = opts.env }, function(done)
+    res = done
+  end)
   if not ok then
     return nil, failure(("cannot run %s: %s"):format(tostring(argv[1]), tostring(proc)))
   end
   -- The timeout is this timer's, not vim.system's: vim.system reports its own timeout and a child's own exit 124 alike
   -- (exit 124, and no signal when the child exits by itself on SIGTERM). A timeout is a run not complete at the
   -- deadline: the child still runs, or it has exited but something it left keeps the output open. Only a child that
-  -- still runs is signalled; an exited one's pid may already belong to another process.
+  -- still runs is signalled: once libuv reaps it the handle is closing, and its pid may belong to another process.
+  -- So vim.system's wait() is never used: at its deadline it sends SIGKILL without that check.
   local timed_out = false
+  local function signal(name)
+    if not proc:is_closing() then
+      proc:kill(name)
+    end
+  end
   local timer = assert(vim.uv.new_timer())
   timer:start(timeout, 0, function()
     timed_out = true
-    if not proc:is_closing() then
-      proc:kill("sigterm")
-    end
+    signal("sigterm")
   end)
-  -- Past the grace, wait() sends SIGKILL; it can then return nil when a child keeps the pipes open.
-  local waited, res = pcall(proc.wait, proc, timeout + M.KILL_GRACE_MS)
+  local function complete()
+    return res ~= nil
+  end
+  local _, why = vim.wait(timeout + M.KILL_GRACE_MS, complete, nil, true)
+  if not res then
+    timed_out = true
+    signal("sigkill")
+    vim.wait(M.KILL_GRACE_MS, complete, nil, true)
+  end
   timer:stop()
   timer:close()
-  if not waited then
-    error(res, 0)
+  if why == -2 then
+    return nil, failure(("%s was interrupted"):format(argv[1]))
   end
-  if res == nil or timed_out then
+  if not res or timed_out then
     return nil, failure(("%s timed out after %d ms"):format(argv[1], timeout))
   end
   return { code = res.code, stdout = res.stdout or "", stderr = res.stderr or "" }

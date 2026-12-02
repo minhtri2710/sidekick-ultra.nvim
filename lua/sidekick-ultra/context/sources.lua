@@ -51,7 +51,7 @@ local function located(snap, kind)
   if not location.is_file(snap.buf) then
     return
   end
-  local path = location.path(snap.buf, snap.cwd)
+  local path = location.path(snap.buf)
   local sel = snap.selection
   local from = sel and sel.from or snap.cursor
   local to = sel and sel.to or snap.cursor
@@ -93,11 +93,11 @@ function M.this(snap)
   return "this", "\n\n{selection}"
 end
 
-function M.builtin.buffers(snap)
+function M.builtin.buffers()
   local ret = {}
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if location.is_file(buf) then
-      table.insert(ret, { "- ", location.file(location.path(buf, snap.cwd)) })
+      table.insert(ret, { "- ", location.file(location.path(buf)) })
     end
   end
   return #ret > 0 and ret or nil
@@ -223,7 +223,7 @@ local function diagnostics(snap, all)
 
   local ret = {}
   for _, d in ipairs(list) do
-    local loc = location.position(location.path(d.bufnr, snap.cwd), d.lnum + 1, d.col + 1, d.end_lnum + 1, d.end_col)
+    local loc = location.position(location.path(d.bufnr), d.lnum + 1, d.col + 1, d.end_lnum + 1, d.end_col)
     local msg = vim.split(d.message, "\n", { plain = true })
     local head = { ("[%s] %s"):format(vim.diagnostic.severity[d.severity] or "?", msg[1]) }
     for _, extra in ipairs({ d.source, d.code }) do
@@ -245,7 +245,7 @@ function M.builtin.diagnostics_all(snap)
   return diagnostics(snap, true)
 end
 
-function M.builtin.quickfix(snap)
+function M.builtin.quickfix()
   local qf = vim.fn.getqflist({ title = 1, items = 1 })
   if #qf.items == 0 then
     return
@@ -255,7 +255,7 @@ function M.builtin.quickfix(snap)
     table.insert(ret, "Quickfix: " .. qf.title)
   end
   for _, item in ipairs(qf.items) do
-    local path = item.bufnr > 0 and location.path(item.bufnr, snap.cwd) or location.NO_NAME
+    local path = item.bufnr > 0 and location.path(item.bufnr) or location.NO_NAME
     local loc = location.file(path)
     if item.lnum > 0 then
       local has_end = item.end_lnum > 0
@@ -337,7 +337,7 @@ local function textobject(word)
     local name = node_name(node, function(n)
       return vim.treesitter.get_node_text(n, snap.buf)
     end)
-    local loc = location.position(location.path(snap.buf, snap.cwd), srow + 1, scol + 1)
+    local loc = location.position(location.path(snap.buf), srow + 1, scol + 1)
     return { describe(word, name, loc) }
   end
 end
