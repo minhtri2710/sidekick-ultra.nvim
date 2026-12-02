@@ -311,6 +311,25 @@ describe("rex backend", function()
 
     -- Live on 0.1.0-preview.27: a block whose command exited 0 is removed, and `process` on it exits 3 ("block target
     -- ... not found"). A block can go between session.view and its process call.
+    -- rex exits 3 for a session that is not found too (probed on 0.1.0-preview.27): one can go between ls and its view.
+    it("skips a session that is gone by its view", function()
+      local r = routes()
+      r["api call -s session:aaaa session.view"] = {
+        code = 3,
+        stdout = "",
+        stderr = 'Error: session target "session:aaaa" not found',
+      }
+      rec = record(r)
+      local list, err = rex.list(tools.all())
+      expect.equality(err, nil)
+      expect.equality(
+        vim.tbl_map(function(s)
+          return s.block_id
+        end, list),
+        { "block:b1" }
+      )
+    end)
+
     it("skips a block that is gone by its process call", function()
       local r = routes()
       r["block call -s session:aaaa -b block:a2 process"] = {
@@ -338,6 +357,9 @@ describe("rex backend", function()
         { "api call -s session:aaaa session.view", '{"windows":[{"layers":[{"blocks":[{"label":"x"}]}]}]}' },
         { "block call -s session:aaaa -b block:a1 process", fixture("process_bad") },
         { "block call -s session:aaaa -b block:a1 process", '"x"' },
+        { "block call -s session:aaaa -b block:a1 process", "false" },
+        { "block call -s session:aaaa -b block:a1 process", "null" },
+        { "api call -s session:aaaa session.view", "false" },
       }
       for _, case in ipairs(cases) do
         local r = routes()
@@ -346,8 +368,7 @@ describe("rex backend", function()
         local list, err = rex.list(tools.all())
         rec.restore()
         rec = nil
-        expect.equality(list, nil)
-        expect.equality(err.id, "backend_error")
+        expect.equality({ case, list, err and err.id }, { case, nil, "backend_error" })
       end
     end)
   end)
@@ -637,7 +658,8 @@ describe("rex backend", function()
       expect.equality(session, nil)
       expect.equality({ err.id, err.msg }, {
         "backend_error",
-        "block block:new1 has no foreground process: its command exited with code 1; block block:new1 was left open",
+        "block block:new1 has no foreground process: its command exited with code 1 (exit status 1); "
+          .. "block block:new1 was left open",
       })
       rec.restore()
       rec = started({ [split_key] = fixture("split"), [new_process] = '{"last_exit":null,"home":"/tmp/sku-home"}' })
@@ -654,14 +676,14 @@ describe("rex backend", function()
       })
       local session, err = rex.start(claude, opts)
       expect.equality(session, nil)
-      expect.equality({ err.id, err.msg }, { "backend_error", "block block:new1 is gone: its command exited" })
+      expect.equality({ err.id, err.msg }, { "backend_error", "block block:new1 is gone" })
       expect.equality({ #rec.subs, clock }, { 3, 0 })
     end)
 
     it("returns a failing process call at once, leaving the block open", function()
       rec = started({
         [split_key] = fixture("split"),
-        [new_process] = { code = 4, stdout = "", stderr = "block not found" },
+        [new_process] = { code = 4, stdout = "", stderr = "server unreachable" },
       })
       local session, err = rex.start(claude, opts)
       expect.equality(session, nil)

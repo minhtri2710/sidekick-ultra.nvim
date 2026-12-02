@@ -106,11 +106,14 @@ local function view_blocks(view)
 end
 
 ---@param sid string
----@return string[]? ids
+---@return string[]? ids nil with no error when the session is gone (rex exits 3 for a target that is not found)
 ---@return sidekick_ultra.Error? err
 local function block_ids(sid)
   local view, err = exec.json(command("api", "call", "-s", sid, "session.view"))
-  if not view then
+  if err then
+    if err.code == 3 then
+      return nil
+    end
     return nil, err
   end
   local ids = view_blocks(view)
@@ -122,7 +125,8 @@ end
 
 ---The block's foreground process: `{pid, name?, argv0?, cwd?}`, or nil without one. Only pid, name and cwd are kept
 ---(argv0 is read for the tool match and never stored). Without one, the third value is the block's `last_exit`; the
----fourth is true when the block is gone: rex removes a block whose command exited 0, and `process` on it exits 3.
+---fourth is true when the block is gone: rex removes a block whose command exited 0 (or that was closed), and exits 3
+---for a target that is not found.
 ---@param sid string
 ---@param bid string
 ---@return table? fg
@@ -131,7 +135,7 @@ end
 ---@return true? gone
 local function foreground(sid, bid)
   local data, err = exec.json(command("block", "call", "-s", sid, "-b", bid, "process"))
-  if not data then
+  if err then
     if err.code == 3 then
       return nil, nil, nil, true
     end
@@ -218,10 +222,10 @@ function M.list(configured)
       return nil, errors.new("backend_error", "rex printed an unexpected session list")
     end
     local ids, ids_err = block_ids(entry.session_id)
-    if not ids then
+    if ids_err then
       return nil, ids_err
     end
-    for _, bid in ipairs(ids) do
+    for _, bid in ipairs(ids or {}) do
       local fg, fg_err = foreground(entry.session_id, bid)
       if fg_err then
         return nil, fg_err
@@ -261,7 +265,7 @@ end
 ---@param bid string
 ---@return sidekick_ultra.Session? session
 ---@return sidekick_ultra.Error? err
----@return true? gone the block is gone with its command, so nothing was left open
+---@return true? gone the block is gone, so nothing was left open
 local function started_session(tool, sid, bid)
   local own = { [tool.name] = tool }
   local deadline = now() + exec.DEFAULT_TIMEOUT_MS
@@ -272,7 +276,7 @@ local function started_session(tool, sid, bid)
       return nil, fg_err
     end
     if gone then
-      return nil, errors.new("backend_error", ("block %s is gone: its command exited"):format(bid)), true
+      return nil, errors.new("backend_error", ("block %s is gone"):format(bid)), true
     end
     seen, last_exit = fg, exit
     if fg then
@@ -298,12 +302,14 @@ local function started_session(tool, sid, bid)
   end
   if not seen then
     local code = last_exit and last_exit.exit_code
+    local why = last_exit and last_exit.error
     return nil,
       errors.new(
         "backend_error",
-        ("block %s has no foreground process: its command exited%s"):format(
+        ("block %s has no foreground process: its command exited%s%s"):format(
           bid,
-          type(code) == "number" and (" with code %d"):format(code) or ""
+          type(code) == "number" and (" with code %d"):format(code) or "",
+          type(why) == "string" and (" (%s)"):format(why) or ""
         )
       )
   end
