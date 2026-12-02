@@ -132,19 +132,49 @@ describe("exec", function()
     expect.equality(res, { code = 124, stdout = "", stderr = "" })
   end)
 
-  it("maps a wait that returns nothing (a child kept the pipes open after SIGKILL) to the timeout error", function()
-    local system = vim.system
+  -- A reaped child's pid may already belong to another process: vim.system's wait() sends SIGKILL to it when the output
+  -- is still open at its deadline (neovim 0.11.2 and 0.12.6), so exec never lets wait() run out.
+  it("never signals a child that has exited, while what it left keeps the output open", function()
+    local system, grace = vim.system, exec.KILL_GRACE_MS
+    local late = {}
     MiniTest.finally(function()
-      vim.system = system
+      vim.system, exec.KILL_GRACE_MS = system, grace
     end)
-    vim.system = function()
-      return {
-        wait = function() end,
-      }
+    exec.KILL_GRACE_MS = 200
+    vim.system = function(...)
+      local obj = system(...)
+      local kill = obj.kill
+      obj.kill = function(self, signal)
+        if self:is_closing() then
+          table.insert(late, signal)
+        end
+        return kill(self, signal)
+      end
+      return obj
     end
-    local res, err = exec.run({ "tool" }, { timeout_ms = 100 })
+    local res, err = exec.run({ "/bin/sh", "-c", "/bin/sleep 3 & exit 0" }, { timeout_ms = 200 })
     expect.equality(res, nil)
-    expect.equality({ err.id, err.msg }, { "backend_error", "tool timed out after 100 ms" })
+    expect.equality({ err.id, err.msg, late }, { "backend_error", "/bin/sh timed out after 200 ms", {} })
+  end)
+
+  it("kills the child and reports an interrupt (Ctrl-C) during the wait, not a result", function()
+    local wait, system = vim.wait, vim.system
+    local obj
+    MiniTest.finally(function()
+      vim.wait, vim.system = wait, system
+    end)
+    vim.system = function(...)
+      obj = system(...)
+      return obj
+    end
+    vim.wait = function()
+      vim.wait = wait
+      return false, -2
+    end
+    local res, err = exec.run({ "/bin/sleep", "5" }, { timeout_ms = 3000 })
+    expect.equality(res, nil)
+    expect.equality({ err.id, err.msg }, { "backend_error", "/bin/sleep was interrupted" })
+    expect.equality(obj:is_closing(), true)
   end)
 
   it("maps a missing executable to backend_error", function()
