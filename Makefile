@@ -10,7 +10,9 @@ lint:
 test:
 	env -u SKU_SPEC scripts/test
 
+NVIM_FLOOR ?= $(CURDIR)/.tests/nvim-0.11/nvim-macos-arm64/bin/nvim
+
 test-floor:
-	env -u SKU_SPEC NVIM=$(CURDIR)/.tests/nvim-0.11/nvim-macos-arm64/bin/nvim scripts/test
+	env -u SKU_SPEC NVIM="$(NVIM_FLOOR)" scripts/test
 
 check: fmt lint test
