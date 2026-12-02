@@ -5,6 +5,9 @@ local M = {}
 
 M.DEFAULT_TIMEOUT_MS = 5000
 
+---How long a timed-out child has after SIGTERM before it gets SIGKILL.
+M.KILL_GRACE_MS = 1000
+
 ---@class sidekick_ultra.ExecOpts
 ---@field stdin? string
 ---@field timeout_ms? integer
@@ -38,23 +41,22 @@ end
 function M.run(argv, opts)
   opts = opts or {}
   local timeout = opts.timeout_ms or M.DEFAULT_TIMEOUT_MS
-  -- The loop clock, which vim.system's timer runs on (hrtime can be ahead of it).
-  vim.uv.update_time()
-  local start = vim.uv.now()
-  local ok, proc = pcall(vim.system, argv, {
-    text = true,
-    stdin = opts.stdin,
-    timeout = timeout,
-    env = opts.env,
-  })
+  local ok, proc = pcall(vim.system, argv, { text = true, stdin = opts.stdin, env = opts.env })
   if not ok then
     return nil, failure(("cannot run %s: %s"):format(tostring(argv[1]), tostring(proc)))
   end
-  local res = proc:wait()
-  -- vim.system reports a timeout as exit 124: after SIGTERM or SIGKILL, and with no signal when the child exits by
-  -- itself on SIGTERM, so only the elapsed time tells it from a child's own exit 124. After SIGKILL it can return nil
-  -- when a child keeps the pipes open: that is the timeout too.
-  if res == nil or (res.code == 124 and vim.uv.now() - start >= timeout) then
+  -- The timeout is this timer's, not vim.system's: vim.system reports its own timeout and a child's own exit 124 alike
+  -- (exit 124, and no signal when the child exits by itself on SIGTERM). A timeout is a SIGTERM that reached the child.
+  local timed_out = false
+  local timer = assert(vim.uv.new_timer())
+  timer:start(timeout, 0, function()
+    timed_out = vim.uv.kill(proc.pid, "sigterm") == 0
+  end)
+  -- Past the grace, wait() sends SIGKILL; it can then return nil when a child keeps the pipes open.
+  local res = proc:wait(timeout + M.KILL_GRACE_MS)
+  timer:stop()
+  timer:close()
+  if res == nil or timed_out then
     return nil, failure(("%s timed out after %d ms"):format(argv[1], timeout))
   end
   return { code = res.code, stdout = res.stdout or "", stderr = res.stderr or "" }
