@@ -401,6 +401,26 @@ describe("actions", function()
       end)
     end
 
+    it("previews paths relative to the target session's directory, absolute outside it", function()
+      local sub, other = tmp .. "/sub", tmp .. "/other"
+      vim.fn.mkdir(sub, "p")
+      vim.fn.mkdir(other, "p")
+      local file = sub .. "/a.lua"
+      vim.fn.writefile({ "x" }, file)
+      vim.cmd("cd " .. vim.fn.fnameescape(tmp))
+      vim.cmd("edit " .. vim.fn.fnameescape(file))
+      for _, case in ipairs({ { sub, "@a.lua" }, { other, "@" .. file } }) do
+        registry.reset()
+        backend = fake.backend("herdr", { sessions = { fake.session("herdr", "codex", 1, { cwd = case[1] }) } })
+        registry.register(backend)
+        registry.attach(registry.discover()[1])
+        pick.choose = choose("file")
+        actions.prompt({})
+        expect.equality(preview("file"), case[2])
+        expect.equality(backend.delivered, { case[2] .. " \n" })
+      end
+    end)
+
     it("previews the style of the tool picked first, not of another attachable tool", function()
       file_buffer()
       backend = fake.backend("herdr", {
