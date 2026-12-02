@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install stylua 2.6.0 and selene 0.33.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo "$RUNNER_TEMP/stylua.zip" https://github.com/JohnnyMorganz/StyLua/releases/download/v2.6.0/stylua-linux-x86_64.zip
+          curl -fsSLo "$RUNNER_TEMP/selene.zip" https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-linux.zip
+          unzip -q -d "$RUNNER_TEMP/bin" "$RUNNER_TEMP/stylua.zip"
+          unzip -q -d "$RUNNER_TEMP/bin" "$RUNNER_TEMP/selene.zip"
+          chmod +x "$RUNNER_TEMP/bin/stylua" "$RUNNER_TEMP/bin/selene"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: make fmt lint
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            nvim_asset: nvim-linux-x86_64
+          - os: macos-15
+            nvim_asset: nvim-macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Neovim 0.12.6 and the 0.11.2 floor
+        run: |
+          for v in 0.12.6 0.11.2; do
+            mkdir -p "$RUNNER_TEMP/nvim-$v"
+            curl -fsSL "https://github.com/neovim/neovim/releases/download/v$v/${{ matrix.nvim_asset }}.tar.gz" \
+              | tar -xz -C "$RUNNER_TEMP/nvim-$v"
+          done
+          echo "$RUNNER_TEMP/nvim-0.12.6/${{ matrix.nvim_asset }}/bin" >> "$GITHUB_PATH"
+      - run: make test
+      - run: make test-floor NVIM_FLOOR="$RUNNER_TEMP/nvim-0.11.2/${{ matrix.nvim_asset }}/bin/nvim"
