@@ -108,12 +108,13 @@ function M.path(buf)
 end
 
 ---`path` as written after `@`: relative to `cwd` when under it, else as it is. Without a `cwd` (a target whose
----directory is unknown) it stays absolute rather than relative to a guessed directory.
+---directory is unknown) it stays absolute rather than relative to a guessed directory. NO_NAME is a marker, never a
+---file to resolve.
 ---@param path string
 ---@param cwd? string
 ---@return string
 local function shown(path, cwd)
-  if not cwd then
+  if not cwd or path == M.NO_NAME then
     return path
   end
   local rel = relative(path, cwd)
