@@ -62,4 +62,16 @@ describe("test harness", function()
     expect.equality(res.code, 2)
     expect.equality(res.stderr:find("refusing to run", 1, true) ~= nil, true)
   end)
+
+  it("fails a run that collects no case", function()
+    local res = vim
+      .system({ vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "-l", root .. "/tests/minit.lua" }, {
+        env = { SKU_SPEC = "sku-no-such-spec" },
+        text = true,
+        timeout = 20000,
+      })
+      :wait()
+    expect.equality(res.code, 1)
+    expect.equality(res.stderr:find("collected no case", 1, true) ~= nil, true)
+  end)
 end)
