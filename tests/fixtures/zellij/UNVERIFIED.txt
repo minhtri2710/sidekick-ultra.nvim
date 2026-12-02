@@ -36,24 +36,11 @@ Settled by the live run at 3231491 (d8-zellij-3231491.log, setup only):
                            now builds all its tabs from a layout at session creation.
 
 Still unverified (the live run, tests/live/zellij.sh, must settle each):
-  which way gives the layout to a background session
-                           `--layout F attach --create-background S`, `attach --create-background S options
-                           --default-layout F` and `default_layout` in config.kdl were all read from the 0.45.1 docs and
-                           source, none was run. The script tries them in that order, checks list-panes right after
-                           (the five layout names, their tabs, a real width) and prints the form that held.
-  pane `name` as the list-panes `title`
-                           assumed (the probe showed the --name given to new-pane as the title, not a layout name). The
-                           script finds its panes by title and stops with a FATAL listing the titles when one is missing.
-  whether a creation-layout tab in a session with no client has a real size
-                           the script asserts pane_columns >= 10 for every layout pane.
   an empty answer of list-panes or list-sessions (exit 0, nothing printed)
                            seen once in the 3231491 run (list-panes). Cause unknown: the server's 1 s wait ends with an
                            error to stderr and a non-zero exit in the source, but the run recorded no stderr. The backend
                            treats it as "zellij did not answer" (a backend_error), never as no panes or no sessions; the
                            script prints each empty answer with its exit code and first stderr line and retries it.
-  stub argv0 of `exec -a <name> /bin/dd`
-                           the stubs ran as bash scripts at 24c6bd1; the dd stubs have not been seen. The script gates on
-                           argv0 claude and codex before any phase.
   the active tab after a cross-tab focus-pane-id
                            the live run at 36e69a8 observed `{ 0 }`: list-tabs --json exited 0 and no tab was flagged
                            active (the active tab id was nil; vim.inspect drops a trailing nil). So the `active` flag is
@@ -72,23 +59,6 @@ Still unverified (the live run, tests/live/zellij.sh, must settle each):
                            roomy (its stubs are in other tabs of the creation layout), and records one deliberate
                            no-room split in the "gone" tab: exit, stdout, stderr first line, pane counts before and
                            after, and the tab's panes.
-  pane_command for a tool started with env
-                           start puts "/usr/bin/env K=V claude" in front of the tool. Whether pane_command shows "env"
-                           or the exec'd tool, and for how long, is unknown. start polls list-panes (50 ms apart, no new
-                           poll after a 2 s deadline taken when new-pane returns) until the new pane's argv0 satisfies the tool's is_proc, and
-                           only then returns, so the session is running at once. If the program never shows as the
-                           tool (env that stays, a shell, a script's interpreter with another script), start fails and says
-                           the pane was left open. The live script records how long registry.start took and checks
-                           "running at once" and the N2 attach/refresh path.
-  pane_command of a tool typed into a shell pane
-                           every stub runs as the pane's own command. Whether pane_command shows the shell or its
-                           foreground child when a tool is typed into /bin/sh is not known. The live script types the
-                           stub into a /bin/sh pane and records the argv0 and whether discovery found it (an
-                           observation, not a gate).
-  pane_command of a held pane
-                           the exited fixture (terminal_3) has exited true and no pane_command, as the probe saw for an
-                           exited pane. Whether a pane held after its command ended reports the same is not known; the
-                           backend skips any pane with exited true.
   list-panes on an exited (resurrectable) session
                            `list-sessions -s` may name it. The backend skips a session whose list-panes fails with
                            "Session '...' not found" (exit 1) and reports every other failure.
@@ -96,8 +66,28 @@ Still unverified (the live run, tests/live/zellij.sh, must settle each):
                            the live run at 36e69a8 ran focus-pane-id on a pane in another tab (tab 1, from nvim's tab 0)
                            and is_focused moved between the two panes of that tab. No tab was flagged active, so that the
                            visible tab switched is not shown (design 11 left "go-to-tab-by-id first" open).
-  tools installed as scripts
-                           D9: a pane whose argv0 is node, nodejs, bun, python, python3, python3.N or Python is matched
-                           by its script's name (lua/sidekick-ultra/procname.lua). Unit specs only. What pane_command
-                           starts with for a python or node script stub (the interpreter, as assumed, or the script)
-                           is first seen in the next live run: the "scripts" tab prints the argv0 basenames.
+
+Settled on 2026-12-02 against zellij 0.46.1 (probes on a private socket dir and a passing tests/live/zellij.sh):
+  which way gives the layout to a background session
+                           `--layout F attach --create-background S` (layout-flag) held; pane names show as `title`,
+                           and every creation-layout pane had a real size.
+  stub argv0 of `exec -a <name> /bin/dd`
+                           "claude" and "codex"; the argv0 gate passed.
+  pane_command for a tool started with env
+                           start saw the tool as argv0 within its 2 s wait (121 ms), and the session ran at once.
+  socket files             named by a hash under ZELLIJ_SOCKET_DIR/contract_version_1/, not by the session name.
+  list-panes               the fields the backend reads (id, is_plugin, exited, pane_command, pane_cwd) are unchanged;
+                           0.46.1 adds attention, command_state, is_collapsed, nested_session_name and program_status.
+  pane_command of a held pane
+                           a pane whose command ended is exited true, is_held true, exit_status 0 and has no
+                           pane_command, as the exited fixture assumes.
+  pane_command of a tool typed into a shell pane
+                           shows the tool (argv0 "claude"); discovery found it.
+  script tools             a python script stub's argv0 is "Python" and a node one's is "node"; discovery matched both
+                           by script name.
+  a missing session        exit 1, stderr "Session 'S' not found. The following sessions are active:" and the list.
+  `new-pane` with no room  exit 0, empty stdout, stderr "No room for a new pane". With floating panes visible it exits 2
+                           with "Cannot split a pane while floating panes are visible".
+  is_focused               with no client attached it is never cleared on the pane focus left, so several panes of one
+                           tab can be flagged; only a pane's false -> true change shows a focus move. The plugin does
+                           not read is_focused.
