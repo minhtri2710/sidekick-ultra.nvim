@@ -36,16 +36,17 @@ Still unverified:
                            backends/rex.lua tests a node or python foreground by the script `ps` shows for its pid.
                            process_codex.json shows argv0 "node" with the title as name once set; the reading before
                            the title is set (name "node") is not seen, and rex_spec pins it by the spec only.
-  process_none.json        the process reply of a block with no foreground. Never seen: on 0.1.0-preview.27 a block
-                           whose command exits is removed, and `process` on it exits 3 with "block target ... not
-                           found". The missing `foreground` key and the {"code":0} shape of last_exit are guesses.
 
 Settled on 2026-12-02 against rex 0.1.0-preview.27 (commit e48af6d, /Applications/Rex.app; the Rex Beta bundle is no
-longer installed), with probes on a private server and a passing tests/live/rex.sh:
+longer installed). The shapes below were read by probes on a private server; tests/live/rex.sh then passed using them,
+but saves none of these replies:
   environment of a block   TERM_PROGRAM=rex, REX_BLOCK and REX_BIN_DIR; no REX_SESSION. inside() needs only
                            TERM_PROGRAM and REX_BLOCK, and start reads the session of nvim's block first.
   inspect.json             `rex block inspect BLOCK --json` -> {session_id, block{block_id,label,creator_name,flavor,
                            host_id,placement,window_id}, api{...}}. The api schema is trimmed to {}.
+  process_none.json        a block whose command exited non-zero stays; `process` exits 0 with
+                           {last_exit{exit_code,error}, home} and no foreground or child. A block whose command exited
+                           0 is removed, and `process` on it exits 3 with `block target "BLOCK" not found`.
   split.json               `rex split --json` -> {anchor_id, block_ids, split_ids, revision}; anchor_id is the block
                            split from. `--split` takes right, left, above or below.
   ls.json, view_*.json, process_*.json, status_empty.json

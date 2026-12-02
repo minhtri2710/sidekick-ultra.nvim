@@ -1,6 +1,6 @@
 ---The rex backend: sessions are rex blocks. Every command is `<bin> --autostart=false [-S <server>] <subcommand>`.
----The shapes were checked against a live rex 0.0.1793377904-ge6592f (Rex Beta build 1696) and 0.1.0-preview.27. What is still
----unverified is listed in tests/fixtures/rex/UNVERIFIED.txt.
+---The shapes were checked against a live rex 0.1.0-preview.27. What is still unverified is listed in
+---tests/fixtures/rex/UNVERIFIED.txt.
 local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
@@ -121,15 +121,20 @@ local function block_ids(sid)
 end
 
 ---The block's foreground process: `{pid, name?, argv0?, cwd?}`, or nil without one. Only pid, name and cwd are kept
----(argv0 is read for the tool match and never stored). Without one, the third value is the block's `last_exit`.
+---(argv0 is read for the tool match and never stored). Without one, the third value is the block's `last_exit`; the
+---fourth is true when the block is gone: rex removes a block whose command exited 0, and `process` on it exits 3.
 ---@param sid string
 ---@param bid string
 ---@return table? fg
 ---@return sidekick_ultra.Error? err
 ---@return table? last_exit
+---@return true? gone
 local function foreground(sid, bid)
   local data, err = exec.json(command("block", "call", "-s", sid, "-b", bid, "process"))
   if not data then
+    if err.code == 3 then
+      return nil, nil, nil, true
+    end
     return nil, err
   end
   if type(data) ~= "table" then
@@ -256,14 +261,18 @@ end
 ---@param bid string
 ---@return sidekick_ultra.Session? session
 ---@return sidekick_ultra.Error? err
+---@return true? gone the block is gone with its command, so nothing was left open
 local function started_session(tool, sid, bid)
   local own = { [tool.name] = tool }
   local deadline = now() + exec.DEFAULT_TIMEOUT_MS
   local seen, last_exit
   while true do
-    local fg, fg_err, exit = foreground(sid, bid)
+    local fg, fg_err, exit, gone = foreground(sid, bid)
     if fg_err then
       return nil, fg_err
+    end
+    if gone then
+      return nil, errors.new("backend_error", ("block %s is gone: its command exited"):format(bid)), true
     end
     seen, last_exit = fg, exit
     if fg then
@@ -288,12 +297,13 @@ local function started_session(tool, sid, bid)
     end
   end
   if not seen then
+    local code = last_exit and last_exit.exit_code
     return nil,
       errors.new(
         "backend_error",
         ("block %s has no foreground process: its command exited%s"):format(
           bid,
-          last_exit and " (last_exit " .. vim.json.encode(last_exit) .. ")" or ""
+          type(code) == "number" and (" with code %d"):format(code) or ""
         )
       )
   end
@@ -336,8 +346,8 @@ function M.start(tool, opts)
     return nil, errors.new("backend_error", "rex printed no id for the new block")
   end
 
-  local session, session_err = started_session(tool, sid, bid)
-  if session_err then
+  local session, session_err, gone = started_session(tool, sid, bid)
+  if session_err and not gone then
     session_err.msg = ("%s; block %s was left open"):format(session_err.msg, bid)
   end
   return session, session_err

@@ -36,6 +36,7 @@ describe("test harness", function()
       "REX_SERVER",
       "REX_SESSION",
       "REX_BLOCK",
+      "REX_BIN_DIR",
       "REX_CLIENT",
       "TERM_PROGRAM",
       "TMUX",

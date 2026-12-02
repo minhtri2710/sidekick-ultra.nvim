@@ -475,9 +475,9 @@ local function run()
     zellij(session_name, "focus-pane-id", "terminal_" .. c)
     -- zellij 0.46.1 with no client attached never clears is_focused on the pane focus left, so only the target's
     -- false -> true change shows that focus moved.
-    local before = {}
+    local focus_before = {}
     for _, pane in ipairs(terminals(session_name)) do
-      before[tostring(pane.id)] = pane.is_focused
+      focus_before[tostring(pane.id)] = pane.is_focused
     end
     ok, err = backend.focus(codex)
     check("focus succeeds", ok ~= nil, err)
@@ -486,7 +486,7 @@ local function run()
       focused[tostring(pane.id)] = pane.is_focused
       tab_of[tostring(pane.id)] = pane.tab_id
     end
-    check("focus moved to the codex pane", before[b] == false and focused[b] == true, { before = before, after = focused })
+    check("focus moved to the codex pane", focus_before[b] == false and focused[b] == true, { before = focus_before, after = focused })
     observe("focus crossed tabs (codex tab vs nvim's tab)", { tab_of[b], tab_of[c] })
     -- list-tabs --json has an `active` flag per tab (zellij docs, programmatic control). Observed, not gated.
     local tabs_out, tabs_code = zellij(session_name, "list-tabs", "--json")

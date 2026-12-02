@@ -299,14 +299,34 @@ describe("rex backend", function()
         "block call -s session:aaaa -b block:a2 process",
       }) do
         local r = routes()
-        r[step] = { code = 3, stdout = "", stderr = "target not found" }
+        r[step] = { code = 1, stdout = "", stderr = "boom" }
         rec = record(r)
         local list, err = rex.list(tools.all())
         rec.restore()
         rec = nil
         expect.equality(list, nil)
-        expect.equality({ err.id, err.code }, { "backend_error", 3 })
+        expect.equality({ err.id, err.code }, { "backend_error", 1 })
       end
+    end)
+
+    -- Live on 0.1.0-preview.27: a block whose command exited 0 is removed, and `process` on it exits 3 ("block target
+    -- ... not found"). A block can go between session.view and its process call.
+    it("skips a block that is gone by its process call", function()
+      local r = routes()
+      r["block call -s session:aaaa -b block:a2 process"] = {
+        code = 3,
+        stdout = "",
+        stderr = 'Error: block target "block:a2" not found',
+      }
+      rec = record(r)
+      local list, err = rex.list(tools.all())
+      expect.equality(err, nil)
+      expect.equality(
+        vim.tbl_map(function(s)
+          return s.block_id
+        end, list),
+        { "block:b1" }
+      )
     end)
 
     it("maps malformed responses to backend_error", function()
@@ -610,23 +630,32 @@ describe("rex backend", function()
       expect.equality(rec.subs[#rec.subs][1], "block")
     end)
 
-    it("fails closed, naming last_exit, when the block's foreground is gone", function()
-      rec = started({
-        [split_key] = fixture("split"),
-        [new_process] = '{"last_exit":{"code":3},"home":"/tmp/sku-home"}',
-      })
+    -- Live on 0.1.0-preview.27: a block whose command exited non-zero stays, with no foreground (process_none.json).
+    it("fails closed, naming the exit code, when the block's command exited non-zero", function()
+      rec = started({ [split_key] = fixture("split"), [new_process] = fixture("process_none") })
       local session, err = rex.start(claude, opts)
       expect.equality(session, nil)
       expect.equality({ err.id, err.msg }, {
         "backend_error",
-        'block block:new1 has no foreground process: its command exited (last_exit {"code":3}); '
-          .. "block block:new1 was left open",
+        "block block:new1 has no foreground process: its command exited with code 1; block block:new1 was left open",
       })
       rec.restore()
       rec = started({ [split_key] = fixture("split"), [new_process] = '{"last_exit":null,"home":"/tmp/sku-home"}' })
       session, err = rex.start(claude, opts)
       expect.equality(session, nil)
       expect.equality(err.msg:find("its command exited; block block:new1 was left open", 1, true) ~= nil, true)
+    end)
+
+    -- Live on 0.1.0-preview.27: a block whose command exited 0 is removed; `process` on it exits 3.
+    it("fails closed without claiming the block was left open when the block is gone", function()
+      rec = started({
+        [split_key] = fixture("split"),
+        [new_process] = { code = 3, stdout = "", stderr = 'Error: block target "block:new1" not found' },
+      })
+      local session, err = rex.start(claude, opts)
+      expect.equality(session, nil)
+      expect.equality({ err.id, err.msg }, { "backend_error", "block block:new1 is gone: its command exited" })
+      expect.equality({ #rec.subs, clock }, { 3, 0 })
     end)
 
     it("returns a failing process call at once, leaving the block open", function()
