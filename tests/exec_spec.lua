@@ -110,7 +110,7 @@ describe("exec", function()
   end)
 
   it("keeps a child's own exit 124 before the timeout as its result", function()
-    local res = exec.run({ "/bin/sh", "-c", "exit 124" })
+    local res = exec.run(child("exit", "124", ""))
     expect.equality(res, { code = 124, stdout = "", stderr = "" })
     -- Late in its time too: only a SIGTERM the timer sent makes a timeout.
     res = exec.run({ "/bin/sh", "-c", "/bin/sleep 0.3; exit 124" }, { timeout_ms = 500 })
