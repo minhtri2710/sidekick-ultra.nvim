@@ -631,6 +631,108 @@ describe("herdr backend", function()
       end
     end)
 
+    ---process-info whose foreground entry (pid this nvim) is cmd.exe with `argv`, as herdr shows an npm shim on Windows.
+    local function cmd_front(argv)
+      return patched("process_info_claude", function(data)
+        local info = data.result.process_info
+        local entry = info.foreground_processes[2]
+        entry.pid, info.foreground_process_group_id = SELF_PID, SELF_PID
+        entry.argv0, entry.name, entry.argv = [[C:\Windows\system32\cmd.exe]], "cmd.exe", argv
+      end)
+    end
+
+    ---Run `fn` while this nvim (the cmd.exe of `cmd_front`) has a live child, as cmd /c has while the tool runs.
+    local function with_child(fn)
+      local child = vim.system({ vim.v.progpath, "--clean", "--headless", "+sleep 10", "+qa!" })
+      MiniTest.finally(function()
+        child:kill("sigkill")
+        child:wait()
+      end)
+      expect.equality(
+        vim.wait(2000, function()
+          return #vim.api.nvim_get_proc_children(SELF_PID) > 0
+        end),
+        true
+      )
+      fn()
+    end
+
+    ---@param argv string[]
+    local function refused(argv)
+      install(routes({ ["pane process-info"] = cmd_front(argv) }))
+      local ok, err = send(pane_session(), "x")
+      expect.equality({ argv, ok, err.id }, { argv, nil, "backend_error" })
+      expect.equality(err.msg:find("claude", 1, true) ~= nil and err.msg:find("other", 1, true) == nil, true)
+      expect.equality(#rec.calls, 2)
+    end
+
+    -- Seen on windows-latest (PR #57): `npm i -g` installs claude.cmd, and herdr's foreground is `cmd.exe /c <shim>`,
+    -- the shim word unquoted. The tool's own arguments follow it in the same word.
+    it("sends when the front is cmd.exe /c running the tool's .cmd shim, with a live child", function()
+      with_child(function()
+        for _, argv in ipairs({
+          { [[C:\Windows\system32\cmd.exe]], "/c", [[D:\npm\claude.cmd]] },
+          { "cmd.exe", "/C", [[D:\npm\Claude.CMD]], "ARGV_MARKER" },
+          { "cmd.exe", "/c", [[D:\npm\claude.cmd --resume]] },
+          { "cmd.exe", "/c", [["D:\my npm\claude.cmd" --resume]] },
+          { "cmd.exe", "/c", [["D:\foo.cmd bar\claude.cmd"]] },
+        }) do
+          install(routes({ ["pane process-info"] = cmd_front(argv) }))
+          expect.equality({ argv, send(pane_session(), "x") ~= nil }, { argv, true })
+        end
+      end)
+    end)
+
+    it("refuses cmd.exe in front unless it is /c with a .cmd file named after the tool", function()
+      with_child(function()
+        for _, argv in ipairs({
+          { "cmd.exe" },
+          { "cmd.exe", "/k", [[D:\npm\claude.cmd]] },
+          { "cmd.exe", "/d", "/s", "/c", [[D:\npm\claude.cmd]] },
+          { "cmd.exe", "/c", [[D:\claude\other.cmd]] },
+          { "cmd.exe", "/c", [[D:\x\other.cmd]], "claude" },
+          { "cmd.exe", "/c", [[D:\x\other.cmd D:\npm\claude.cmd]] },
+          { "cmd.exe", "/c", [[D:\npm\claude.exe]] },
+          { "cmd.exe", "/c", [[D:\npm\claude.bat]] },
+          { "cmd.exe", "/c", [[D:\npm\claude.cmdx]] },
+          { "cmd.exe", "/c", "claude" },
+          { "cmd.exe", "/c", [[D:\npm\.cmd]] },
+          -- The file is the first word: another program can run a path that names the tool.
+          { "cmd.exe", "/c", [[more D:\npm\claude.cmd]] },
+          { "cmd.exe", "/c", [[D:\x\other.exe D:\npm\claude.cmd]] },
+          { "cmd.exe", "/c", [[notepad claude.cmd]] },
+          -- Unquoted, a path with a space cannot be told from a program and its argument.
+          { "cmd.exe", "/c", [[D:\my npm\claude.cmd]] },
+        }) do
+          refused(argv)
+        end
+      end)
+    end)
+
+    it("refuses, and does not raise, when the children of cmd.exe cannot be read", function()
+      local children = vim.api.nvim_get_proc_children
+      MiniTest.finally(function()
+        vim.api.nvim_get_proc_children = children
+      end)
+      vim.api.nvim_get_proc_children = function()
+        error("pgrep failed")
+      end
+      refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })
+    end)
+
+    -- After Ctrl+C ends the tool, cmd waits at "Terminate batch job (Y/N)?" with the same argv and no child; the rest of
+    -- the text would reach the pane's shell.
+    it("refuses cmd.exe /c with the tool's shim once it has no live child", function()
+      local children = vim.api.nvim_get_proc_children
+      MiniTest.finally(function()
+        vim.api.nvim_get_proc_children = children
+      end)
+      vim.api.nvim_get_proc_children = function()
+        return {}
+      end
+      refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })
+    end)
+
     it("names the pid and the program that is in front", function()
       install(routes({
         ["pane process-info"] = patched("process_info_claude", function(data)
