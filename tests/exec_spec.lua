@@ -102,12 +102,34 @@ describe("exec", function()
     expect.equality(err.id, "backend_error")
   end)
 
-  it("maps a timeout to backend_error when the child has exited but left its output open", function()
-    -- The child is gone (and reaped) at the deadline, so nothing is signalled; the output is still not complete.
-    local res, err = exec.run(child("orphan"), { timeout_ms = 300 })
-    expect.equality(res, nil)
-    expect.equality({ err.id, err.msg }, { "backend_error", NVIM .. " timed out after 300 ms" })
-  end)
+  -- A reaped child's pid may already belong to another process: vim.system's wait() sends SIGKILL to it when the output
+  -- is still open at its deadline (neovim 0.11.2 and 0.12.6), so exec never lets wait() run out.
+  it(
+    "maps a timeout to backend_error, and signals nothing, when the child has exited but left its output open",
+    function()
+      local system, grace = vim.system, exec.KILL_GRACE_MS
+      local late = {}
+      MiniTest.finally(function()
+        vim.system, exec.KILL_GRACE_MS = system, grace
+      end)
+      exec.KILL_GRACE_MS = 200
+      vim.system = function(...)
+        local obj = system(...)
+        local kill = obj.kill
+        obj.kill = function(self, signal)
+          if self:is_closing() then
+            table.insert(late, signal)
+          end
+          return kill(self, signal)
+        end
+        return obj
+      end
+      -- The child is gone (and reaped) at the deadline; what it left holds the output open for 2 s.
+      local res, err = exec.run(child("orphan"), { timeout_ms = 300 })
+      expect.equality(res, nil)
+      expect.equality({ err.id, err.msg, late }, { "backend_error", NVIM .. " timed out after 300 ms", {} })
+    end
+  )
 
   it("keeps a child's own exit 124 before the timeout as its result", function()
     local res = exec.run(child("exit", "124", ""))
@@ -115,31 +137,6 @@ describe("exec", function()
     -- Late in its time too: only a SIGTERM the timer sent makes a timeout.
     res = exec.run(child("late", "1000", "124"), { timeout_ms = 2000 })
     expect.equality(res, { code = 124, stdout = "", stderr = "" })
-  end)
-
-  -- A reaped child's pid may already belong to another process: vim.system's wait() sends SIGKILL to it when the output
-  -- is still open at its deadline (neovim 0.11.2 and 0.12.6), so exec never lets wait() run out.
-  it("never signals a child that has exited, while what it left keeps the output open", function()
-    local system, grace = vim.system, exec.KILL_GRACE_MS
-    local late = {}
-    MiniTest.finally(function()
-      vim.system, exec.KILL_GRACE_MS = system, grace
-    end)
-    exec.KILL_GRACE_MS = 200
-    vim.system = function(...)
-      local obj = system(...)
-      local kill = obj.kill
-      obj.kill = function(self, signal)
-        if self:is_closing() then
-          table.insert(late, signal)
-        end
-        return kill(self, signal)
-      end
-      return obj
-    end
-    local res, err = exec.run({ "/bin/sh", "-c", "/bin/sleep 3 & exit 0" }, { timeout_ms = 200 })
-    expect.equality(res, nil)
-    expect.equality({ err.id, err.msg, late }, { "backend_error", "/bin/sh timed out after 200 ms", {} })
   end)
 
   it("kills the child and reports an interrupt (Ctrl-C) during the wait, not a result", function()
@@ -156,9 +153,9 @@ describe("exec", function()
       vim.wait = wait
       return false, -2
     end
-    local res, err = exec.run({ "/bin/sleep", "5" }, { timeout_ms = 3000 })
+    local res, err = exec.run(child("wait"), { timeout_ms = 3000 })
     expect.equality(res, nil)
-    expect.equality({ err.id, err.msg }, { "backend_error", "/bin/sleep was interrupted" })
+    expect.equality({ err.id, err.msg }, { "backend_error", NVIM .. " was interrupted" })
     expect.equality(obj:is_closing(), true)
   end)
 
