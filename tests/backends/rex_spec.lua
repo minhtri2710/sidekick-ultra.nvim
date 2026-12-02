@@ -376,6 +376,7 @@ describe("rex backend", function()
       local list, err = rex.list(tools.all())
       expect.equality(err, nil)
       expect.equality(vim.inspect({ list, rec.calls }):find(SECRET, 1, true), nil)
+      expect.equality(vim.fn.execute("messages"):find(SECRET, 1, true), nil)
       return vim.tbl_map(function(s)
         return s.tool
       end, list)
@@ -451,6 +452,10 @@ describe("rex backend", function()
 
     it("finds a node tool whose process name is the interpreter and whose argv0 is its launcher", function()
       expect.equality(listed({ name = "node", argv0 = "/x/launcher", script = "/x/bin/pi" }), { "pi" })
+    end)
+
+    it("reads no script when the foreground is not an interpreter", function()
+      expect.equality(listed({ name = "zsh", argv0 = "zsh", script = "/x/bin/pi" }), {})
     end)
 
     it("tests the basename of argv0, never a directory of its path", function()
