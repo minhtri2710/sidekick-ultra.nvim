@@ -1,0 +1,31 @@
+name: diag-windows
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        nvim: [v0.11.2, v0.12.6]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Neovim and herdr 0.9.5
+        shell: pwsh
+        run: |
+          $t = $env:RUNNER_TEMP
+          Invoke-WebRequest "https://github.com/neovim/neovim/releases/download/${{ matrix.nvim }}/nvim-win64.zip" -OutFile "$t\nvim.zip"
+          Expand-Archive "$t\nvim.zip" "$t\nvim"
+          "$t\nvim\nvim-win64\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          Invoke-WebRequest "https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-windows-x86_64.zip" -OutFile "$t\herdr.zip"
+          Expand-Archive "$t\herdr.zip" "$t\herdr"
+          "$t\herdr" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Diagnose herdr and rex
+        shell: pwsh
+        run: tests/live/windows/diag.ps1
