@@ -19,6 +19,8 @@ if ((git -C $deps rev-parse HEAD) -ne $MiniTestSha) {
   Write-Error "mini.test is not at $MiniTestSha"
 }
 
+& $nvim --version | Select-Object -First 1
+
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "sku-test-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 New-Item -ItemType Directory $tmp | Out-Null
 try {
