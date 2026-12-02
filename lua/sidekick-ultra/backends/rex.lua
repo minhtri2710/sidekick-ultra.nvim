@@ -1,5 +1,5 @@
 ---The rex backend: sessions are rex blocks. Every command is `<bin> --autostart=false [-S <server>] <subcommand>`.
----The shapes were checked against a live rex 0.0.1793377904-ge6592f (Rex Beta build 1696). What is still
+---The shapes were checked against a live rex 0.0.1793377904-ge6592f (Rex Beta build 1696) and 0.1.0-preview.27. What is still
 ---unverified is listed in tests/fixtures/rex/UNVERIFIED.txt.
 local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
@@ -9,8 +9,8 @@ local proc = require("sidekick-ultra.proc")
 ---@type sidekick_ultra.Backend
 local M = { name = "rex" }
 
----Where the Rex Beta app keeps its CLI.
-local BUNDLE_BIN = "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+---Where the Rex app keeps its CLI.
+local BUNDLE_BIN = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
 ---@type { bin?: string, server?: string }
 local options = {}
@@ -45,10 +45,10 @@ function M.setup(opts)
   bin_path = select(2, M.available())
 end
 
----REX_SESSION and REX_BLOCK also reach processes that do not run in rex (the paseo daemon passes them to every agent
----it starts), so `TERM_PROGRAM` is part of the test.
+---A block gets TERM_PROGRAM and REX_BLOCK (no REX_SESSION since 0.1.0). REX_BLOCK also reaches processes that do not
+---run in rex (the paseo daemon passes it to every agent it starts), so `TERM_PROGRAM` is part of the test.
 function M.inside()
-  return vim.env.TERM_PROGRAM == "rex" and (vim.env.REX_SESSION or "") ~= "" and (vim.env.REX_BLOCK or "") ~= ""
+  return vim.env.TERM_PROGRAM == "rex" and (vim.env.REX_BLOCK or "") ~= ""
 end
 
 ---The full argv for a subcommand. Never relies on REX_SERVER (rex ignored it in firstmate's runs).
@@ -313,7 +313,16 @@ end
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 function M.start(tool, opts)
-  local sid, anchor = vim.env.REX_SESSION, vim.env.REX_BLOCK
+  local anchor = vim.env.REX_BLOCK
+  -- Read before the split, so a failure here leaves no block behind.
+  local inspected, inspect_err = exec.json(command("block", "inspect", anchor, "--json"))
+  if not inspected then
+    return nil, inspect_err
+  end
+  local sid = type(inspected) == "table" and inspected.session_id
+  if type(sid) ~= "string" or sid == "" then
+    return nil, errors.new("backend_error", ("rex printed no session for block %s"):format(anchor))
+  end
   local args = { "split", "-s", sid, "-b", anchor, "--split=right", "-c", opts.cwd, "--focus=false", "--json", "--" }
   vim.list_extend(args, exec.env_prefix(opts.env))
   vim.list_extend(args, tool.cmd)
