@@ -641,32 +641,70 @@ describe("herdr backend", function()
       end)
     end
 
-    -- Seen on windows-latest (PR #57): `npm i -g` installs claude.cmd, and herdr's foreground is `cmd.exe /c <shim>`.
-    it("sends when the front is cmd.exe /c running the tool's .cmd or .bat shim, reading no later argv word", function()
-      for _, argv in ipairs({
-        { [[C:\Windows\system32\cmd.exe]], "/c", [[D:\npm\claude.cmd]] },
-        { "cmd.exe", "/C", [[D:\npm\Claude.CMD]], "ARGV_MARKER" },
-        { "cmd.exe", "/c", "D:/npm/claude.bat" },
-      }) do
-        install(routes({ ["pane process-info"] = cmd_front(argv) }))
-        expect.equality(send(pane_session(), "x") ~= nil, true)
-      end
+    ---Run `fn` while this nvim (the cmd.exe of `cmd_front`) has a live child, as cmd /c has while the tool runs.
+    local function with_child(fn)
+      local child = vim.system({ vim.v.progpath, "--clean", "--headless", "+sleep 10", "+qa!" })
+      MiniTest.finally(function()
+        child:kill("sigkill")
+        child:wait()
+      end)
+      vim.wait(2000, function()
+        return #vim.api.nvim_get_proc_children(SELF_PID) > 0
+      end)
+      fn()
+    end
+
+    ---@param argv string[]
+    local function refused(argv)
+      install(routes({ ["pane process-info"] = cmd_front(argv) }))
+      local ok, err = send(pane_session(), "x")
+      expect.equality({ argv, ok, err.id }, { argv, nil, "backend_error" })
+      expect.equality(err.msg:find("claude", 1, true) ~= nil and err.msg:find("other", 1, true) == nil, true)
+      expect.equality(#rec.calls, 2)
+    end
+
+    -- Seen on windows-latest (PR #57): `npm i -g` installs claude.cmd, and herdr's foreground is `cmd.exe /c <shim>`,
+    -- the shim word unquoted. The tool's own arguments follow it in the same word.
+    it("sends when the front is cmd.exe /c running the tool's .cmd shim, with a live child", function()
+      with_child(function()
+        for _, argv in ipairs({
+          { [[C:\Windows\system32\cmd.exe]], "/c", [[D:\npm\claude.cmd]] },
+          { "cmd.exe", "/C", [[D:\npm\Claude.CMD]], "ARGV_MARKER" },
+          { "cmd.exe", "/c", [[D:\npm\claude.cmd --resume]] },
+          { "cmd.exe", "/c", [["D:\my npm\claude.cmd" --resume]] },
+          { "cmd.exe", "/c", [[D:\my npm\claude.cmd]] },
+        }) do
+          install(routes({ ["pane process-info"] = cmd_front(argv) }))
+          expect.equality({ argv, send(pane_session(), "x") ~= nil }, { argv, true })
+        end
+      end)
     end)
 
-    it("refuses cmd.exe in front unless it is /c with a .cmd or .bat file named after the tool", function()
-      for _, argv in ipairs({
-        { "cmd.exe" },
-        { "cmd.exe", "/k", [[D:\npm\claude.cmd]] },
-        { "cmd.exe", "/c", [[D:\claude\other.cmd]] },
-        { "cmd.exe", "/c", [[D:\npm\claude.exe]] },
-        { "cmd.exe", "/c", "claude" },
-      }) do
-        install(routes({ ["pane process-info"] = cmd_front(argv) }))
-        local ok, err = send(pane_session(), "x")
-        expect.equality({ ok, err.id }, { nil, "backend_error" })
-        expect.equality(err.msg:find("claude", 1, true) ~= nil and err.msg:find("other", 1, true) == nil, true)
-        expect.equality(#rec.calls, 2)
-      end
+    it("refuses cmd.exe in front unless it is /c with a .cmd file named after the tool", function()
+      with_child(function()
+        for _, argv in ipairs({
+          { "cmd.exe" },
+          { "cmd.exe", "/k", [[D:\npm\claude.cmd]] },
+          { "cmd.exe", "/d", "/s", "/c", [[D:\npm\claude.cmd]] },
+          { "cmd.exe", "/c", [[D:\claude\other.cmd]] },
+          { "cmd.exe", "/c", [[D:\x\other.cmd]], "claude" },
+          { "cmd.exe", "/c", [[D:\x\other.cmd D:\npm\claude.cmd]] },
+          { "cmd.exe", "/c", [[D:\npm\claude.exe]] },
+          { "cmd.exe", "/c", [[D:\npm\claude.bat]] },
+          { "cmd.exe", "/c", [[D:\npm\claude.cmdx]] },
+          { "cmd.exe", "/c", "claude" },
+          { "cmd.exe", "/c", [[D:\npm\.cmd]] },
+        }) do
+          refused(argv)
+        end
+      end)
+    end)
+
+    -- After Ctrl+C ends the tool, cmd waits at "Terminate batch job (Y/N)?" with the same argv and no child; the rest of
+    -- the text would reach the pane's shell.
+    it("refuses cmd.exe /c with the tool's shim once it has no live child", function()
+      expect.equality(#vim.api.nvim_get_proc_children(SELF_PID), 0)
+      refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })
     end)
 
     it("names the pid and the program that is in front", function()
