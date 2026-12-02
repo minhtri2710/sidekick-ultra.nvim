@@ -648,9 +648,12 @@ describe("herdr backend", function()
         child:kill("sigkill")
         child:wait()
       end)
-      vim.wait(2000, function()
-        return #vim.api.nvim_get_proc_children(SELF_PID) > 0
-      end)
+      expect.equality(
+        vim.wait(2000, function()
+          return #vim.api.nvim_get_proc_children(SELF_PID) > 0
+        end),
+        true
+      )
       fn()
     end
 
@@ -672,7 +675,7 @@ describe("herdr backend", function()
           { "cmd.exe", "/C", [[D:\npm\Claude.CMD]], "ARGV_MARKER" },
           { "cmd.exe", "/c", [[D:\npm\claude.cmd --resume]] },
           { "cmd.exe", "/c", [["D:\my npm\claude.cmd" --resume]] },
-          { "cmd.exe", "/c", [[D:\my npm\claude.cmd]] },
+          { "cmd.exe", "/c", [["D:\foo.cmd bar\claude.cmd"]] },
         }) do
           install(routes({ ["pane process-info"] = cmd_front(argv) }))
           expect.equality({ argv, send(pane_session(), "x") ~= nil }, { argv, true })
@@ -694,6 +697,12 @@ describe("herdr backend", function()
           { "cmd.exe", "/c", [[D:\npm\claude.cmdx]] },
           { "cmd.exe", "/c", "claude" },
           { "cmd.exe", "/c", [[D:\npm\.cmd]] },
+          -- The file is the first word: another program can run a path that names the tool.
+          { "cmd.exe", "/c", [[more D:\npm\claude.cmd]] },
+          { "cmd.exe", "/c", [[D:\x\other.exe D:\npm\claude.cmd]] },
+          { "cmd.exe", "/c", [[notepad claude.cmd]] },
+          -- Unquoted, a path with a space cannot be told from a program and its argument.
+          { "cmd.exe", "/c", [[D:\my npm\claude.cmd]] },
         }) do
           refused(argv)
         end
@@ -702,6 +711,17 @@ describe("herdr backend", function()
 
     -- After Ctrl+C ends the tool, cmd waits at "Terminate batch job (Y/N)?" with the same argv and no child; the rest of
     -- the text would reach the pane's shell.
+    it("refuses, and does not raise, when the children of cmd.exe cannot be read", function()
+      local children = vim.api.nvim_get_proc_children
+      MiniTest.finally(function()
+        vim.api.nvim_get_proc_children = children
+      end)
+      vim.api.nvim_get_proc_children = function()
+        error("pgrep failed")
+      end
+      refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })
+    end)
+
     it("refuses cmd.exe /c with the tool's shim once it has no live child", function()
       expect.equality(#vim.api.nvim_get_proc_children(SELF_PID), 0)
       refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })

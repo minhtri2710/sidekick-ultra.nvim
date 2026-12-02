@@ -234,8 +234,10 @@ end
 
 ---The tool name a Windows command shim stands for: `name` of argv `{cmd.exe, /c, "<dir>\name.cmd [args]", ...}`.
 ---herdr shows an npm-installed tool (claude.cmd, codex.cmd) as that cmd.exe, its /c word unquoted with the tool's
----arguments after the file. The file is the word's start up to its first `.cmd` that ends a word; nothing after it,
----and no later argv word, is read. Only while cmd has a live child does it run the tool: once the tool exits (Ctrl+C),
+---arguments after the file. The file is the word's first word: up to its closing quote when quoted, else up to the
+---first whitespace, and it must end in `.cmd` (an unquoted path with a space is not taken: it cannot be told from a
+---program and its argument). Nothing after it, and no later argv word, is read. Only while cmd has a live child
+---(its children read, a failed read counting as none) does it run the tool: once the tool exits (Ctrl+C),
 ---cmd waits at "Terminate batch job (Y/N)?" with the same argv, and text sent then reaches the pane's shell. `/k` is
 ---not taken (cmd stays at its prompt once the shim ends), nor are other switches before `/c` (`/d /s /c`).
 ---@param process table a foreground entry, its pid visible to nvim
@@ -249,8 +251,15 @@ local function cmd_shim(process)
   if not program or program:lower() ~= "cmd.exe" or argv[2]:lower() ~= "/c" then
     return nil
   end
-  local file = argv[3]:match('^"?(.-%.[Cc][Mm][Dd])"?%s') or argv[3]:match('^"?(.-%.[Cc][Mm][Dd])"?$')
-  if not file or #vim.api.nvim_get_proc_children(process.pid) == 0 then
+  local word = argv[3]
+  local file = word:match('^"([^"]-%.[Cc][Mm][Dd])"')
+    or word:match('^([^%s"]-%.[Cc][Mm][Dd])%s')
+    or word:match('^([^%s"]-%.[Cc][Mm][Dd])$')
+  if not file then
+    return nil
+  end
+  local read, children = pcall(vim.api.nvim_get_proc_children, process.pid)
+  if not read or type(children) ~= "table" or #children == 0 then
     return nil
   end
   local name = file:match("([^/\\]+)%.%a+$")
