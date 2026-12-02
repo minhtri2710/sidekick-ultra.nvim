@@ -151,7 +151,7 @@ describe("exec", function()
       obj = system(...)
       return obj
     end
-    vim.wait = function(...)
+    vim.wait = function()
       vim.wait = wait
       return false, -2
     end
