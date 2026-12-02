@@ -149,8 +149,8 @@ end
 ---The configured tool a foreground process runs. argv0 first, then name: Claude Code's `name` is its version (it is
 ---started through a symlink "claude" to an executable named by its version; the tool does not retitle itself) while its
 ---`argv0` is "claude". A node or python script tool runs as its interpreter until it sets its own title, so then the
----script it runs is tested: rex reports it as `script` (null for `-e`/`-c` code), so no `ps` runs, which no Windows
----host has.
+---script it runs is tested: rex reports it as `script`, the path as launched (none for `-e`/`-c` code or for `-m`, so a
+---python module is never found on rex).
 ---@param configured table<string, sidekick_ultra.Tool>
 ---@param fg table
 ---@return string? tool_name

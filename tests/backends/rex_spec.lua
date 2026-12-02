@@ -31,14 +31,11 @@ local function live(name, patch)
   return vim.json.encode(data)
 end
 
----Replace `exec.run`. `routes` maps the arguments after the global flags (joined by spaces), or `ps` for a `ps` call,
----to its answer (see the recorder in tests/helpers/backend.lua). A command without a route fails the case.
+---Replace `exec.run`. `routes` maps the arguments after the global flags (joined by spaces) to its answer (see the
+---recorder in tests/helpers/backend.lua). A command without a route fails the case.
 ---@param routes table<string, string|table|fun(n: integer, argv: string[]): string|table>
 local function record(routes)
   return helper.record(routes, function(argv)
-    if argv[1] == "ps" then
-      return "ps"
-    end
     local sub = vim.list_slice(argv, argv[3] == "-S" and 5 or 3)
     return table.concat(sub, " "), sub
   end)
@@ -346,7 +343,7 @@ describe("rex backend", function()
       )
     end)
 
-    ---Routes where block a2's foreground is `fg` (pid this nvim). There is no `ps` route: a ps call fails the case.
+    ---Routes where block a2's foreground is `fg` (pid this nvim).
     ---@param fg table name, argv0 and script of the foreground
     local function node_routes(fg)
       return {
@@ -374,8 +371,8 @@ describe("rex backend", function()
       end, list)
     end
 
-    -- rex reports the script an interpreter runs (`script`, null for `-e`/`-c` code); `ps` exists on no Windows host.
-    it("finds a node tool by the script rex reports, without ps, and records the interpreter's process", function()
+    -- rex reports the script an interpreter runs as `script` (none for `-e`/`-c` code or `-m`).
+    it("finds a node tool by the script rex reports and records the interpreter's process", function()
       rec = record(node_routes({ name = "node", argv0 = "node", script = "/x/bin/pi" }))
       local pid, name = fake.self_proc()
       local list, err = rex.list(tools.all())
@@ -402,6 +399,21 @@ describe("rex backend", function()
       expect.equality(listed({ name = "node", argv0 = "node", script = "/x/bin/other" }), {})
       expect.equality(listed({ name = "node", argv0 = "node" }), {})
       expect.equality(listed({ name = "Python", argv0 = "python3" }), {})
+    end)
+
+    -- Live on rex 0.1.0-preview.27: `python3 -m aider` reports name "Python", argv0 the framework binary, and no script.
+    it("cannot see the module of python -m, which rex does not report", function()
+      local py = "/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+      expect.equality(listed({ name = "Python", argv0 = py }), {})
+    end)
+
+    it("keeps no part of the script path but its name", function()
+      rec = record(node_routes({ name = "node", argv0 = "node", script = "/x/" .. helper.SECRET .. "/pi" }))
+      local list, err = rex.list(tools.all())
+      expect.equality(err, nil)
+      expect.equality(#list, 1)
+      expect.equality(list[1].tool, "pi")
+      expect.equality(vim.inspect({ list, rec.calls }):find(helper.SECRET, 1, true), nil)
     end)
 
     it("finds a node tool whose process name is the interpreter and whose argv0 is its launcher", function()
