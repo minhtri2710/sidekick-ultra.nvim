@@ -38,6 +38,9 @@ end
 function M.run(argv, opts)
   opts = opts or {}
   local timeout = opts.timeout_ms or M.DEFAULT_TIMEOUT_MS
+  -- The loop clock, which vim.system's timer runs on (hrtime can be ahead of it).
+  vim.uv.update_time()
+  local start = vim.uv.now()
   local ok, proc = pcall(vim.system, argv, {
     text = true,
     stdin = opts.stdin,
@@ -48,9 +51,10 @@ function M.run(argv, opts)
     return nil, failure(("cannot run %s: %s"):format(tostring(argv[1]), tostring(proc)))
   end
   local res = proc:wait()
-  -- vim.system reports a timeout as exit 124 after killing the process: SIGTERM, or SIGKILL when it ignores that.
-  -- After SIGKILL it can return nil when a child keeps the pipes open: that is the timeout too.
-  if res == nil or (res.code == 124 and res.signal ~= 0) then
+  -- vim.system reports a timeout as exit 124: after SIGTERM or SIGKILL, and with no signal when the child exits by
+  -- itself on SIGTERM, so only the elapsed time tells it from a child's own exit 124. After SIGKILL it can return nil
+  -- when a child keeps the pipes open: that is the timeout too.
+  if res == nil or (res.code == 124 and vim.uv.now() - start >= timeout) then
     return nil, failure(("%s timed out after %d ms"):format(argv[1], timeout))
   end
   return { code = res.code, stdout = res.stdout or "", stderr = res.stderr or "" }

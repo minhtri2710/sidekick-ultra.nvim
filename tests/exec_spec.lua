@@ -2,28 +2,36 @@ local exec = require("sidekick-ultra.exec")
 
 local expect = MiniTest.expect
 
+local CHILD = vim.fs.dirname(vim.uv.fs_realpath(debug.getinfo(1, "S").source:sub(2))) .. "/helpers/child.lua"
+local NVIM = vim.v.progpath
+
+---The argv of tests/helpers/child.lua run by this nvim, so every platform runs the same child.
+local function child(...)
+  return { NVIM, "--clean", "--headless", "-l", CHILD, ... }
+end
+
 describe("exec", function()
   it("returns code, stdout and stderr", function()
-    local res = exec.run({ "/bin/sh", "-c", "echo out; echo err >&2; exit 3" })
+    local res = exec.run(child("exit", "3", "out", "err"))
     expect.equality(res, { code = 3, stdout = "out\n", stderr = "err\n" })
   end)
 
   it("passes stdin", function()
-    local res = exec.run({ "/bin/cat" }, { stdin = "hello" })
+    local res = exec.run(child("cat"), { stdin = "hello" })
     expect.equality(res.stdout, "hello")
   end)
 
   it(
     "maps a non-zero exit to backend_error with its code and the first stderr line, as data and in the text",
     function()
-      local res, err = exec.check({ "/bin/sh", "-c", "echo first >&2; echo second >&2; exit 4" })
+      local res, err = exec.check(child("exit", "4", "", "first", "second"))
       expect.equality(res, nil)
       expect.equality(
         { err.id, err.code, err.stderr, err.msg },
-        { "backend_error", 4, "first", "/bin/sh exited with 4: first" }
+        { "backend_error", 4, "first", NVIM .. " exited with 4: first" }
       )
-      _, err = exec.check({ "/bin/sh", "-c", "exit 4" })
-      expect.equality({ err.code, err.stderr, err.msg }, { 4, "", "/bin/sh exited with 4" })
+      _, err = exec.check(child("exit", "4", ""))
+      expect.equality({ err.code, err.stderr, err.msg }, { 4, "", NVIM .. " exited with 4" })
       _, err = exec.check({ "/nonexistent/sku-binary" })
       expect.equality({ err.code, err.stderr }, { nil, nil })
     end
@@ -56,7 +64,7 @@ describe("exec", function()
     for _, name in ipairs(require("sidekick-ultra.backends").names()) do
       require("sidekick-ultra.backends." .. name)
     end
-    local res = exec.run({ "/bin/sh", "-c", "echo " .. secret })
+    local res = exec.run(child("exit", "0", secret))
     expect.equality(res.stdout, secret .. "\n")
     -- A `ps` line with the secret goes through proc, which parses it.
     local orig = exec.run
@@ -81,15 +89,40 @@ describe("exec", function()
   end)
 
   it("maps a timeout to backend_error", function()
-    local res, err = exec.run({ "/bin/sleep", "5" }, { timeout_ms = 100 })
+    local res, err = exec.run(child("wait"), { timeout_ms = 100 })
     expect.equality(res, nil)
-    expect.equality({ err.id, err.msg }, { "backend_error", "/bin/sleep timed out after 100 ms" })
+    expect.equality({ err.id, err.msg }, { "backend_error", NVIM .. " timed out after 100 ms" })
   end)
 
   it("maps a timeout to backend_error when the child ignores SIGTERM and is killed with SIGKILL", function()
-    local res, err = exec.run({ "/bin/sh", "-c", "trap '' TERM; exec /bin/sleep 5" }, { timeout_ms = 100 })
+    local res, err = exec.run(child("block"), { timeout_ms = 100 })
     expect.equality(res, nil)
     expect.equality(err.id, "backend_error")
+  end)
+
+  it("maps a timeout to backend_error when the child exits by itself on SIGTERM", function()
+    -- Its own exit after the timer's SIGTERM: vim.system turns that into 124 but reports no signal.
+    local system = vim.system
+    MiniTest.finally(function()
+      vim.system = system
+    end)
+    vim.system = function(_, opts)
+      return {
+        wait = function()
+          -- vim.system's own wait runs the loop until its timer has fired.
+          vim.wait(opts.timeout + 20, function() end)
+          return { code = 124, signal = 0, stdout = "", stderr = "" }
+        end,
+      }
+    end
+    local res, err = exec.run({ "tool" }, { timeout_ms = 50 })
+    expect.equality(res, nil)
+    expect.equality({ err.id, err.msg }, { "backend_error", "tool timed out after 50 ms" })
+  end)
+
+  it("keeps a child's own exit 124 before the timeout as its result", function()
+    local res = exec.run(child("exit", "124", ""))
+    expect.equality(res, { code = 124, stdout = "", stderr = "" })
   end)
 
   it("maps a wait that returns nothing (a child kept the pipes open after SIGKILL) to the timeout error", function()
@@ -114,21 +147,21 @@ describe("exec", function()
   end)
 
   it("decodes JSON output", function()
-    local data = exec.json({ "/bin/sh", "-c", [[echo '{"a":[1,2]}']] })
+    local data = exec.json(child("exit", "0", '{"a":[1,2]}'))
     expect.equality(data, { a = { 1, 2 } })
   end)
 
   it("maps invalid JSON and empty output to backend_error, and marks empty output", function()
-    local _, err = exec.json({ "/bin/sh", "-c", "echo not-json" })
-    expect.equality({ err.id, err.msg, err.empty }, { "backend_error", "/bin/sh printed invalid JSON", nil })
-    _, err = exec.json({ "/bin/sh", "-c", "true" })
-    expect.equality({ err.id, err.msg, err.empty }, { "backend_error", "/bin/sh printed invalid JSON", true })
-    _, err = exec.json({ "/bin/sh", "-c", "echo '  '" })
+    local _, err = exec.json(child("exit", "0", "not-json"))
+    expect.equality({ err.id, err.msg, err.empty }, { "backend_error", NVIM .. " printed invalid JSON", nil })
+    _, err = exec.json(child("exit", "0", ""))
+    expect.equality({ err.id, err.msg, err.empty }, { "backend_error", NVIM .. " printed invalid JSON", true })
+    _, err = exec.json(child("exit", "0", "  "))
     expect.equality(err.empty, true)
   end)
 
   it("maps a failing command to backend_error before decoding", function()
-    local _, err = exec.json({ "/bin/sh", "-c", "echo '{}'; exit 2" })
+    local _, err = exec.json(child("exit", "2", "{}"))
     expect.equality({ err.id, err.code }, { "backend_error", 2 })
   end)
 end)

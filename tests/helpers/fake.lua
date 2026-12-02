@@ -138,7 +138,24 @@ function M.flush()
   )
 end
 
----An executable that makes a tool count as installed.
-M.INSTALLED = { "/bin/sh" }
+---An executable that makes a tool count as installed: this nvim, which exists on every platform.
+M.INSTALLED = { vim.v.progpath }
+
+local STUBS = vim.fs.dirname(vim.fs.dirname(vim.uv.fs_realpath(debug.getinfo(1, "S").source:sub(2)))) .. "/bin/"
+local STUB_EXT = vim.fn.has("win32") == 1 and ".cmd" or ""
+
+---The separator between PATH entries.
+M.PATH_SEP = vim.fn.has("win32") == 1 and ";" or ":"
+
+---Copy the tests/bin stub `name` into `dir`, so a call that escapes the seam leaves the marker minit checks.
+---@param dir string
+---@param name string
+---@return string path the path exepath gives for the copy
+function M.stub(dir, name)
+  local path = dir .. "/" .. name .. STUB_EXT
+  vim.fn.writefile(vim.fn.readfile(STUBS .. name .. STUB_EXT, "b"), path, "b")
+  vim.uv.fs_chmod(path, 493)
+  return vim.fn.exepath(path)
+end
 
 return M

@@ -11,7 +11,6 @@ local tools = require("sidekick-ultra.tools")
 
 local expect = MiniTest.expect
 
-local STUB = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/bin/rex"
 local SID = "session:aaaa"
 local ok = helper.ok
 local fixture = helper.fixtures("rex", ".json")
@@ -69,11 +68,7 @@ describe("rex backend", function()
   before_each(function()
     dir = vim.fn.tempname()
     vim.fn.mkdir(dir, "p")
-    bin = dir .. "/rex"
-    -- The same stub as tests/bin/rex, so a call that escapes the seam leaves the marker minit checks.
-    vim.fn.writefile(vim.fn.readfile(STUB), bin)
-    vim.uv.fs_chmod(bin, 493)
-    bin = vim.fn.exepath(bin)
+    bin = fake.stub(dir, "rex")
     for _, var in ipairs({ "TERM_PROGRAM", "REX_BLOCK", "PATH" }) do
       env[var] = vim.env[var]
     end
@@ -177,7 +172,7 @@ describe("rex backend", function()
     end)
 
     it("runs the binary found at setup, not one looked up again for each call", function()
-      vim.env.PATH = dir .. ":" .. env.PATH
+      vim.env.PATH = dir .. fake.PATH_SEP .. env.PATH
       setup({})
       vim.env.PATH = "/nonexistent-sku-path"
       rec = record({ ["ls --json"] = fixture("ls_empty") })
