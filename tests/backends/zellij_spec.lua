@@ -125,10 +125,7 @@ describe("zellij backend", function()
     end
     vim.env.PATH = dir .. fake.PATH_SEP .. env.PATH
     vim.env.ZELLIJ, vim.env.ZELLIJ_PANE_ID, vim.env.ZELLIJ_SESSION_NAME = nil, nil, nil
-    fake.reset(
-      { claude = { cmd = SH }, codex = { cmd = SH } },
-      { zellij = { enabled = false } }
-    )
+    fake.reset({ claude = { cmd = SH }, codex = { cmd = SH } }, { zellij = { enabled = false } })
     zellij.setup()
   end)
 
