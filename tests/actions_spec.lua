@@ -288,7 +288,9 @@ describe("actions", function()
       vim.fn.writefile({ "x" }, file)
       vim.cmd("cd " .. vim.fn.fnameescape(tmp))
       vim.cmd("edit " .. vim.fn.fnameescape(file))
-      for _, case in ipairs({ { sub, "@a.lua \n" }, { tmp, "@sub/a.lua \n" }, { other, "@" .. file .. " \n" } }) do
+      -- Outside the session's directory the path is written whole, in the platform's own form (C:\...\a.lua).
+      local whole = vim.fn.fnamemodify(file, ":p")
+      for _, case in ipairs({ { sub, "@a.lua \n" }, { tmp, "@sub/a.lua \n" }, { other, "@" .. whole .. " \n" } }) do
         registry.reset()
         backend = fake.backend("herdr", { sessions = { fake.session("herdr", "codex", 1, { cwd = case[1] }) } })
         registry.register(backend)
@@ -409,7 +411,8 @@ describe("actions", function()
       vim.fn.writefile({ "x" }, file)
       vim.cmd("cd " .. vim.fn.fnameescape(tmp))
       vim.cmd("edit " .. vim.fn.fnameescape(file))
-      for _, case in ipairs({ { sub, "@a.lua" }, { other, "@" .. file } }) do
+      local whole = vim.fn.fnamemodify(file, ":p")
+      for _, case in ipairs({ { sub, "@a.lua" }, { other, "@" .. whole } }) do
         registry.reset()
         backend = fake.backend("herdr", { sessions = { fake.session("herdr", "codex", 1, { cwd = case[1] }) } })
         registry.register(backend)
