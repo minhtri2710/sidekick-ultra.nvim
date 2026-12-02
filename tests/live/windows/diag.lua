@@ -117,6 +117,30 @@ step("tools installed", function()
   return { claude = tools.installed(tools.get("claude")), codex = tools.installed(tools.get("codex")) }
 end)
 
+if phase == "rex-in" then
+  step("nvim PATH has the stub dir", function()
+    return { path = vim.env.PATH, claude = vim.fn.exepath("claude") }
+  end)
+  step("split from nvim: the new block's PATH", function()
+    local bin = select(2, backend.available())
+    local inspected =
+      vim.json.decode(run({ bin, "--autostart=false", "block", "inspect", vim.env.REX_BLOCK, "--json" }).stdout)
+    local sid = inspected.session_id
+    local function split(extra)
+      local argv = { bin, "--autostart=false", "split", "-s", sid, "-b", vim.env.REX_BLOCK, "--focus=false", "--json" }
+      vim.list_extend(argv, extra)
+      local res = run(argv)
+      local bid = vim.json.decode(res.stdout).block_ids[1]
+      vim.wait(3000)
+      return run({ bin, "--autostart=false", "capture", "-s", sid, "-b", bid, "--trim" }).stdout
+    end
+    return {
+      plain = split({ "--", "cmd", "/k", "echo PATH=%PATH%" }),
+      cwd = split({ "-c", cfg.work, "--", "cmd", "/k", "echo PATH=%PATH%" }),
+    }
+  end)
+end
+
 if phase:match("%-in$") then
   step("start backend", function()
     local chosen, err = registry.start_backend()
