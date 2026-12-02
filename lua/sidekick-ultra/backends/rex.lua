@@ -1,16 +1,17 @@
 ---The rex backend: sessions are rex blocks. Every command is `<bin> --autostart=false [-S <server>] <subcommand>`.
----The shapes were checked against a live rex 0.0.1793377904-ge6592f (Rex Beta build 1696). What is still
+---The shapes were checked against a live rex 0.0.1793377904-ge6592f (Rex Beta build 1696) and 0.1.0-preview.27. What is still
 ---unverified is listed in tests/fixtures/rex/UNVERIFIED.txt.
 local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
+local procname = require("sidekick-ultra.procname")
 
 ---@type sidekick_ultra.Backend
 local M = { name = "rex" }
 
----Where the Rex Beta app keeps its CLI.
-local BUNDLE_BIN = "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+---Where the Rex app keeps its CLI.
+local BUNDLE_BIN = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
 ---@type { bin?: string, server?: string }
 local options = {}
@@ -45,10 +46,10 @@ function M.setup(opts)
   bin_path = select(2, M.available())
 end
 
----REX_SESSION and REX_BLOCK also reach processes that do not run in rex (the paseo daemon passes them to every agent
----it starts), so `TERM_PROGRAM` is part of the test.
+---A block gets TERM_PROGRAM and REX_BLOCK (no REX_SESSION since 0.1.0). REX_BLOCK also reaches processes that do not
+---run in rex (the paseo daemon passes it to every agent it starts), so `TERM_PROGRAM` is part of the test.
 function M.inside()
-  return vim.env.TERM_PROGRAM == "rex" and (vim.env.REX_SESSION or "") ~= "" and (vim.env.REX_BLOCK or "") ~= ""
+  return vim.env.TERM_PROGRAM == "rex" and (vim.env.REX_BLOCK or "") ~= ""
 end
 
 ---The full argv for a subcommand. Never relies on REX_SERVER (rex ignored it in firstmate's runs).
@@ -120,8 +121,8 @@ local function block_ids(sid)
   return ids
 end
 
----The block's foreground process: `{pid, name?, argv0?, cwd?}`, or nil without one. Only pid, name and cwd are kept
----(argv0 is read for the tool match and never stored). Without one, the third value is the block's `last_exit`.
+---The block's foreground process: `{pid, name?, argv0?, script?, cwd?}`, or nil without one. Only pid, name and cwd are
+---kept (argv0 and script are read for the tool match and never stored). Without one, the third value is the block's `last_exit`.
 ---@param sid string
 ---@param bid string
 ---@return table? fg
@@ -142,17 +143,18 @@ local function foreground(sid, bid)
   if type(fg) ~= "table" or type(fg.pid) ~= "number" then
     return nil, errors.new("backend_error", "rex printed an unexpected process view")
   end
-  return { pid = fg.pid, name = fg.name, argv0 = fg.argv0, cwd = fg.cwd }
+  return { pid = fg.pid, name = fg.name, argv0 = fg.argv0, script = fg.script, cwd = fg.cwd }
 end
 
 ---The configured tool a foreground process runs. argv0 first, then name: Claude Code's `name` is its version (it is
 ---started through a symlink "claude" to an executable named by its version; the tool does not retitle itself) while its
 ---`argv0` is "claude". A node or python script tool runs as its interpreter until it sets its own title, so then the
----script it runs is tested (see proc).
+---script it runs is tested: rex reports it as `script` (null for `-e`/`-c` code), so no `ps` runs, which no Windows
+---host has.
 ---@param configured table<string, sidekick_ultra.Tool>
 ---@param fg table
 ---@return string? tool_name
----@return sidekick_ultra.Error? err a failing ps
+---@return sidekick_ultra.Error? err a failing `is_proc`
 local function tool_of(configured, fg)
   local words = {}
   if type(fg.argv0) == "string" then
@@ -161,7 +163,9 @@ local function tool_of(configured, fg)
   if type(fg.name) == "string" then
     table.insert(words, fg.name)
   end
-  return proc.tool_of(configured, fg.pid, words)
+  return proc.tool_of(configured, fg.pid, words, function()
+    return type(fg.script) == "string" and procname.script_name(fg.script) or ""
+  end)
 end
 
 ---Nil (not running here) when the pid is not visible to this nvim.
@@ -313,7 +317,16 @@ end
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 function M.start(tool, opts)
-  local sid, anchor = vim.env.REX_SESSION, vim.env.REX_BLOCK
+  local anchor = vim.env.REX_BLOCK
+  -- Read before the split, so a failure here leaves no block behind.
+  local inspected, inspect_err = exec.json(command("block", "inspect", anchor, "--json"))
+  if not inspected then
+    return nil, inspect_err
+  end
+  local sid = type(inspected) == "table" and inspected.session_id
+  if type(sid) ~= "string" or sid == "" then
+    return nil, errors.new("backend_error", ("rex printed no session for block %s"):format(anchor))
+  end
   local args = { "split", "-s", sid, "-b", anchor, "--split=right", "-c", opts.cwd, "--focus=false", "--json", "--" }
   vim.list_extend(args, exec.env_prefix(opts.env))
   vim.list_extend(args, tool.cmd)

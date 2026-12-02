@@ -132,7 +132,7 @@ end
 
 ---@param token string a script path
 ---@return string? name basename without one trailing .js, .mjs, .cjs or .py
-local function script_name(token)
+function M.script_name(token)
   local name = vim.fs.basename(token)
   local stem = name:match("^(.+)%.[mc]?js$") or name:match("^(.+)%.py$") or name
   return stem ~= "" and stem or nil
@@ -164,7 +164,7 @@ local function node_script(words)
   while words[i] do
     local word = words[i]
     if word == "--" then
-      return words[i + 1] and script_name(words[i + 1])
+      return words[i + 1] and M.script_name(words[i + 1])
     elseif node_eval(word) then
       return nil
     elseif NODE_VALUE_FLAGS[word] then
@@ -172,7 +172,7 @@ local function node_script(words)
     elseif word:sub(1, 1) == "-" then
       i = i + 1
     else
-      return script_name(word)
+      return M.script_name(word)
     end
   end
 end
@@ -212,13 +212,13 @@ local function python_script(words)
   while words[i] do
     local word = words[i]
     if word == "--" then
-      return words[i + 1] and script_name(words[i + 1])
+      return words[i + 1] and M.script_name(words[i + 1])
     elseif python_eval(word) then
       return nil
     elseif word:sub(1, 1) == "-" then
       i = i + python_flag_words(word)
     else
-      return script_name(word)
+      return M.script_name(word)
     end
   end
 end

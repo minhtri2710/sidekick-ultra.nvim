@@ -126,9 +126,11 @@ end
 ---@param words string[] names of the process, in the order the backend gives them (rex gives argv0 before its `name`,
 ---   because rex's `name` for Claude Code is its version, the name of the executable its `claude` symlink points to,
 ---   while its argv0 is "claude")
+---@param read_script? fun(pid: integer): string?, sidekick_ultra.Error? the script an interpreter runs ("" for none),
+---   for a backend that reports it; default: one `ps` call
 ---@return string? tool_name
 ---@return sidekick_ultra.Error? err a failing ps or `is_proc`
-function M.tool_of(configured, pid, words)
+function M.tool_of(configured, pid, words, read_script)
   if next(configured) == nil then
     return nil
   end
@@ -144,7 +146,7 @@ function M.tool_of(configured, pid, words)
   if name or err or not interpreter then
     return name, err
   end
-  local script, script_err = script_of(pid)
+  local script, script_err = (read_script or script_of)(pid)
   if not script then
     return nil, script_err
   end
