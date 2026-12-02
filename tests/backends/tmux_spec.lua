@@ -9,6 +9,7 @@ local tmux = require("sidekick-ultra.backends.tmux")
 local tools = require("sidekick-ultra.tools")
 
 local expect = MiniTest.expect
+local WINDOWS = vim.fn.has("win32") == 1
 local SECRET = helper.SECRET
 local fixture = helper.fixtures("tmux", ".txt")
 
@@ -570,6 +571,24 @@ describe("tmux backend", function()
       expect.equality(ps_calls, { PS })
       rec = nil
       return list
+    end
+
+    -- Windows has no ps, so a script is never read there; proc_spec pins that once.
+    if WINDOWS then
+      it("reads no script on Windows and still finds a tool below the interpreter", function()
+        rec = record({ ["list-panes"] = fixture(PANES), ps = ps_route("node /x/bin/gemini\n") })
+        use_procs({ [58100] = { name = "node", kids = { 1 } }, [1] = { name = "claude" } })
+        local list, err = tmux.list(tools.all())
+        expect.equality(err, nil)
+        expect.equality({ #list, list[1].tool, list[1].pid }, { 1, "claude", 1 })
+        expect.equality(
+          vim.tbl_filter(function(argv)
+            return argv[4] == "args="
+          end, rec.argvs()),
+          {}
+        )
+      end)
+      return
     end
 
     it("finds a node tool by its script name, with one ps call, and records the interpreter's process", function()
