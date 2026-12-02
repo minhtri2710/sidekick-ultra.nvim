@@ -709,8 +709,6 @@ describe("herdr backend", function()
       end)
     end)
 
-    -- After Ctrl+C ends the tool, cmd waits at "Terminate batch job (Y/N)?" with the same argv and no child; the rest of
-    -- the text would reach the pane's shell.
     it("refuses, and does not raise, when the children of cmd.exe cannot be read", function()
       local children = vim.api.nvim_get_proc_children
       MiniTest.finally(function()
@@ -722,8 +720,16 @@ describe("herdr backend", function()
       refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })
     end)
 
+    -- After Ctrl+C ends the tool, cmd waits at "Terminate batch job (Y/N)?" with the same argv and no child; the rest of
+    -- the text would reach the pane's shell.
     it("refuses cmd.exe /c with the tool's shim once it has no live child", function()
-      expect.equality(#vim.api.nvim_get_proc_children(SELF_PID), 0)
+      local children = vim.api.nvim_get_proc_children
+      MiniTest.finally(function()
+        vim.api.nvim_get_proc_children = children
+      end)
+      vim.api.nvim_get_proc_children = function()
+        return {}
+      end
       refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })
     end)
 
