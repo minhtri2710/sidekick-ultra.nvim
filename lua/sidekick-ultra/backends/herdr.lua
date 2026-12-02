@@ -1,8 +1,8 @@
 ---The herdr backend: sessions are herdr panes whose detected agent kind is a configured tool. nvim talks to the
 ---server it runs under (`HERDR_SOCKET_PATH` is inherited); no command passes `--session`, `--remote` or `--machine`.
 ---Only pids, names, ids, cwds, states and a foreground process's argv0 are read from herdr's answers, plus, for a
----`cmd.exe /c <file>.cmd` front (an npm shim on Windows), that file's name; other argv words, cmdline and environment
----never are.
+---`cmd.exe /c <file>.cmd` front (an npm shim on Windows), its `/c` switch and that file's name; other argv words,
+---cmdline and environment never are.
 local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
@@ -232,10 +232,13 @@ local function start_agent(argv)
   return agent, err
 end
 
----The tool name a Windows command shim stands for: `name` of argv `{cmd.exe, /c, <dir>\name.cmd|.bat, ...}`. herdr
----shows an npm-installed tool (claude.cmd, codex.cmd) as that cmd.exe, whose /c ends with the shim. Words after the
----file are never read. `/k` is not taken: cmd stays at its prompt once the shim ends, and text sent then is run.
----@param process table a foreground entry
+---The tool name a Windows command shim stands for: `name` of argv `{cmd.exe, /c, "<dir>\name.cmd [args]", ...}`.
+---herdr shows an npm-installed tool (claude.cmd, codex.cmd) as that cmd.exe, its /c word unquoted with the tool's
+---arguments after the file. The file is the word's start up to its first `.cmd` that ends a word; nothing after it,
+---and no later argv word, is read. Only while cmd has a live child does it run the tool: once the tool exits (Ctrl+C),
+---cmd waits at "Terminate batch job (Y/N)?" with the same argv, and text sent then reaches the pane's shell. `/k` is
+---not taken (cmd stays at its prompt once the shim ends), nor are other switches before `/c` (`/d /s /c`).
+---@param process table a foreground entry, its pid visible to nvim
 ---@return string? name
 local function cmd_shim(process)
   local argv = process.argv
@@ -246,8 +249,12 @@ local function cmd_shim(process)
   if not program or program:lower() ~= "cmd.exe" or argv[2]:lower() ~= "/c" then
     return nil
   end
-  local stem, ext = (argv[3]:match("[^/\\]+$") or ""):lower():match("^(.+)%.(%a+)$")
-  return (ext == "cmd" or ext == "bat") and stem or nil
+  local file = argv[3]:match('^"?(.-%.[Cc][Mm][Dd])"?%s') or argv[3]:match('^"?(.-%.[Cc][Mm][Dd])"?$')
+  if not file or #vim.api.nvim_get_proc_children(process.pid) == 0 then
+    return nil
+  end
+  local name = file:match("([^/\\]+)%.%a+$")
+  return name and name:lower()
 end
 
 ---Whether `tool` is the program in front of the pane. The recorded pid cannot say: for a pane `start` made it is the
