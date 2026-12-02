@@ -108,7 +108,7 @@ describe("setup", function()
   end)
 
   it("applies tool, prompt and context configuration", function()
-    fake.reset({ mine = { cmd = { "/bin/sh" }, location = "claude" } }, {
+    fake.reset({ mine = { cmd = fake.INSTALLED, location = "claude" } }, {
       prompts = { greet = "hello {who}", fix = false },
       context = {
         who = function()
