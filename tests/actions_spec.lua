@@ -288,8 +288,8 @@ describe("actions", function()
       vim.fn.writefile({ "x" }, file)
       vim.cmd("cd " .. vim.fn.fnameescape(tmp))
       vim.cmd("edit " .. vim.fn.fnameescape(file))
-      -- Outside the session's directory the path is written whole, in the platform's own form (C:\...\a.lua).
-      local whole = vim.fn.fnamemodify(file, ":p")
+      -- Outside the session's directory the buffer's name is written as nvim holds it (backslashes on Windows).
+      local whole = vim.api.nvim_buf_get_name(0)
       for _, case in ipairs({ { sub, "@a.lua \n" }, { tmp, "@sub/a.lua \n" }, { other, "@" .. whole .. " \n" } }) do
         registry.reset()
         backend = fake.backend("herdr", { sessions = { fake.session("herdr", "codex", 1, { cwd = case[1] }) } })
@@ -411,7 +411,7 @@ describe("actions", function()
       vim.fn.writefile({ "x" }, file)
       vim.cmd("cd " .. vim.fn.fnameescape(tmp))
       vim.cmd("edit " .. vim.fn.fnameescape(file))
-      local whole = vim.fn.fnamemodify(file, ":p")
+      local whole = vim.api.nvim_buf_get_name(0)
       for _, case in ipairs({ { sub, "@a.lua" }, { other, "@" .. whole } }) do
         registry.reset()
         backend = fake.backend("herdr", { sessions = { fake.session("herdr", "codex", 1, { cwd = case[1] }) } })
