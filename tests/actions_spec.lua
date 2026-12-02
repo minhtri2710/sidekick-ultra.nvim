@@ -280,6 +280,24 @@ describe("actions", function()
       expect.equality(backend.delivered, { "@my file.lua \n" })
     end)
 
+    it("writes a file path relative to the target session's directory, and absolute outside it", function()
+      local sub, other = tmp .. "/sub", tmp .. "/other"
+      vim.fn.mkdir(sub, "p")
+      vim.fn.mkdir(other, "p")
+      local file = sub .. "/a.lua"
+      vim.fn.writefile({ "x" }, file)
+      vim.cmd("cd " .. vim.fn.fnameescape(tmp))
+      vim.cmd("edit " .. vim.fn.fnameescape(file))
+      for _, case in ipairs({ { sub, "@a.lua \n" }, { tmp, "@sub/a.lua \n" }, { other, "@" .. file .. " \n" } }) do
+        registry.reset()
+        backend = fake.backend("herdr", { sessions = { fake.session("herdr", "codex", 1, { cwd = case[1] }) } })
+        registry.register(backend)
+        registry.attach(registry.discover()[1])
+        actions.send({ msg = "{file}" })
+        expect.equality(backend.delivered, { case[2] })
+      end
+    end)
+
     it("evaluates a user context function once per send", function()
       local count = 0
       fake.reset({ claude = { cmd = fake.INSTALLED } }, {
