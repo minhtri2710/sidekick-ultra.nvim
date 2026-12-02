@@ -150,12 +150,17 @@ M.PATH_SEP = vim.fn.has("win32") == 1 and ";" or ":"
 ---Copy the tests/bin stub `name` into `dir`, so a call that escapes the seam leaves the marker minit checks.
 ---@param dir string
 ---@param name string
----@return string path the path exepath gives for the copy
+---@return string path the copy as a PATH lookup of `name` finds it, as the backends do (on Windows its extension is
+---spelled as in PATHEXT)
 function M.stub(dir, name)
   local path = dir .. "/" .. name .. STUB_EXT
   vim.fn.writefile(vim.fn.readfile(STUBS .. name .. STUB_EXT, "b"), path, "b")
   vim.uv.fs_chmod(path, 493)
-  return vim.fn.exepath(path)
+  local saved = vim.env.PATH
+  vim.env.PATH = dir
+  local found = vim.fn.exepath(name)
+  vim.env.PATH = saved
+  return found
 end
 
 return M
