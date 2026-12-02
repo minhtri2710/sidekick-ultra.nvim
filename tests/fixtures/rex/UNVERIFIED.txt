@@ -23,8 +23,19 @@ Verified live:
                            not press Enter.
   `whoami` and `api call server.stop` worked as the live script uses them (the backend calls neither). The `split` and
   `focus` flags from `--help` worked as the backend uses them.
+  a script tool before it sets its title
+                           rex 0.1.0-preview.27 (2026-12-02, macOS): a node script that never sets a title reports
+                           name "node", argv0 the node binary and `script` the path as launched (`.../bin/gemini`
+                           through a bin-link, `.../dist/index.js` when run directly). On Windows (GitHub runner) it
+                           reports name "node.exe", argv0 "node" and the script's path. `python3 -m aider` reports name
+                           "Python", argv0 the framework binary and no `script`; the backend then reads the module with ps
+                           (rex.list found aider live on macOS; not on Windows, which has no ps).
 
 Still unverified:
+  `script` for a python script file and for code
+                           only a node script (reported) and `python3 -m` (not reported) were seen. That rex reports
+                           `python3 /x/bin/aider` as `script` and reports none for `-e`/`-c` code is pinned by
+                           rex_spec only.
   rediscovery of a two-block layer
                            the shape was seen live; discovery over it is pinned by the spec only.
   status_working/blocked/blocked_other.json
@@ -32,10 +43,6 @@ Still unverified:
                            {state,kind,app,msg,owner.pid} are firstmate's findings on rex API revision 5
                            (~/Work/firstmate/docs/verification/runtime-backends.md, section Rex). status_bad.json is
                            malformed on purpose.
-  a script tool before it sets its title
-                           backends/rex.lua tests a node or python foreground by the script `ps` shows for its pid.
-                           process_codex.json shows argv0 "node" with the title as name once set; the reading before
-                           the title is set (name "node") is not seen, and rex_spec pins it by the spec only.
 
 Settled on 2026-12-02 against rex 0.1.0-preview.27 (commit e48af6d, /Applications/Rex.app; the Rex Beta bundle is no
 longer installed). The shapes below were read by probes on a private server; tests/live/rex.sh then passed using them,
