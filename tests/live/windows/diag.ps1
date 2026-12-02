@@ -91,8 +91,9 @@ if ($up) {
   New-Item -ItemType Directory -Force $Sp | Out-Null
   Copy-Item "$Bin\claude.js" "$Sp\stubclaude.js"
   Set-Content -Encoding ascii "$Sp\stubclaude.cmd" "@node `"%~dp0stubclaude.js`" claude %*"
-  X npm install --global --prefix $Sp --no-audit --no-fund '@anthropic-ai/claude-code' | Out-Null
-  foreach ($line in @("& '$Sp\stubclaude.cmd'", "& '$Sp\stubclaude.cmd' --resume x", "& '$Sp\claude.cmd'", "& '$Sp\claude.cmd' --resume")) {
+  X npm install --global --prefix $Sp --no-audit --no-fund '@openai/codex' | Out-Null
+  X cmd /c type "$Sp\codex.cmd" | Out-Null
+  foreach ($line in @("& '$Sp\stubclaude.cmd'", "& '$Sp\stubclaude.cmd' --resume x", "& '$Sp\codex.cmd'", "& '$Sp\codex.cmd' --help")) {
     $p = ((X herdr pane split --pane $A --direction down --cwd $Work --no-focus) | ConvertFrom-Json).result.pane.pane_id
     Write-Host "== spaced prefix: $line"
     X herdr pane run $p $line | Out-Null
@@ -103,6 +104,7 @@ if ($up) {
         Write-Host ("FG pid={0} argv0={1} argv={2}" -f $_.pid, $_.argv0, ($_.argv | ConvertTo-Json -Compress))
       }
     } catch { Write-Host "process-info not parsed" }
+    X herdr pane read $p --source recent --lines 15 | Out-Null
     X herdr pane close $p | Out-Null
   }
   X herdr pane run $C "nvim --headless -u NONE -i NONE -l '$Diag' '$Cfg' herdr-in" | Out-Null
