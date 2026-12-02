@@ -506,6 +506,24 @@ describe("rex backend", function()
       })
     end)
 
+    -- Windows has no /usr/bin/env (ENOENT on windows-latest, PR #57) and `rex split` no env flag.
+    it("refuses a non-empty tool env on Windows before it reads or creates anything", function()
+      local orig_has = vim.fn.has
+      vim.fn.has = function(feature)
+        return feature == "win32" and 1 or orig_has(feature)
+      end
+      opts.env = { SKU_A = "1" }
+      rec = started({})
+      local session, err = rex.start(claude, opts)
+      vim.fn.has = orig_has
+      expect.equality(session, nil)
+      expect.equality({ err.id, err.msg, #rec.calls }, {
+        "backend_error",
+        "rex cannot pass a tool env on Windows: remove env from tool claude to start it",
+        0,
+      })
+    end)
+
     it("puts a non-empty tool env in front of the command as /usr/bin/env K=V, keys sorted", function()
       opts.env = { SKU_B = "2", SKU_A = "1" }
       rec = started({

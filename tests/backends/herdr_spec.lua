@@ -631,6 +631,44 @@ describe("herdr backend", function()
       end
     end)
 
+    ---process-info whose foreground entry (pid this nvim) is cmd.exe with `argv`, as herdr shows an npm shim on Windows.
+    local function cmd_front(argv)
+      return patched("process_info_claude", function(data)
+        local info = data.result.process_info
+        local entry = info.foreground_processes[2]
+        entry.pid, info.foreground_process_group_id = SELF_PID, SELF_PID
+        entry.argv0, entry.name, entry.argv = [[C:\Windows\system32\cmd.exe]], "cmd.exe", argv
+      end)
+    end
+
+    -- Seen on windows-latest (PR #57): `npm i -g` installs claude.cmd, and herdr's foreground is `cmd.exe /c <shim>`.
+    it("sends when the front is cmd.exe /c running the tool's .cmd or .bat shim, reading no later argv word", function()
+      for _, argv in ipairs({
+        { [[C:\Windows\system32\cmd.exe]], "/c", [[D:\npm\claude.cmd]] },
+        { "cmd.exe", "/C", [[D:\npm\Claude.CMD]], "ARGV_MARKER" },
+        { "cmd.exe", "/c", "D:/npm/claude.bat" },
+      }) do
+        install(routes({ ["pane process-info"] = cmd_front(argv) }))
+        expect.equality(send(pane_session(), "x") ~= nil, true)
+      end
+    end)
+
+    it("refuses cmd.exe in front unless it is /c with a .cmd or .bat file named after the tool", function()
+      for _, argv in ipairs({
+        { "cmd.exe" },
+        { "cmd.exe", "/k", [[D:\npm\claude.cmd]] },
+        { "cmd.exe", "/c", [[D:\claude\other.cmd]] },
+        { "cmd.exe", "/c", [[D:\npm\claude.exe]] },
+        { "cmd.exe", "/c", "claude" },
+      }) do
+        install(routes({ ["pane process-info"] = cmd_front(argv) }))
+        local ok, err = send(pane_session(), "x")
+        expect.equality({ ok, err.id }, { nil, "backend_error" })
+        expect.equality(err.msg:find("claude", 1, true) ~= nil and err.msg:find("other", 1, true) == nil, true)
+        expect.equality(#rec.calls, 2)
+      end
+    end)
+
     it("names the pid and the program that is in front", function()
       install(routes({
         ["pane process-info"] = patched("process_info_claude", function(data)
