@@ -23,6 +23,8 @@ if [ "$(git -C "$deps" rev-parse HEAD)" != "$MINI_TEST_SHA" ]; then
   exit 1
 fi
 
+"$nvim_bin" --version | head -n 1
+
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sku-test-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
@@ -34,5 +36,5 @@ PATH="$root/tests/bin:/usr/bin:/bin" \
   -u HERDR_SOCKET_PATH -u HERDR_CLIENT_SOCKET_PATH -u HERDR_BIN_PATH -u HERDR_CONFIG_PATH \
   -u REX_SERVER -u REX_SESSION -u REX_BLOCK -u REX_CLIENT -u TERM_PROGRAM \
   -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ZELLIJ -u ZELLIJ_PANE_ID -u ZELLIJ_SESSION_NAME -u ZELLIJ_SOCKET_DIR \
-  /usr/bin/perl -e 'alarm 300; exec @ARGV' -- \
+  /usr/bin/perl -e 'alarm 300; exec @ARGV or die "exec $ARGV[0]: $!\n"' -- \
   "$nvim_bin" --headless -u NONE -i NONE -l "$root/tests/minit.lua"
