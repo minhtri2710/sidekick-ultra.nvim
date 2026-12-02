@@ -8,6 +8,8 @@ local procname = require("sidekick-ultra.procname")
 
 local M = {}
 
+local WINDOWS = vim.fn.has("win32") == 1
+
 ---What a tool's `is_proc` is asked about; built only in `matches`.
 ---@class sidekick_ultra.ProcInfo
 ---@field pid? integer the process id; absent when the backend sees no pid
@@ -126,9 +128,11 @@ end
 ---@param words string[] names of the process, in the order the backend gives them (rex gives argv0 before its `name`,
 ---   because rex's `name` for Claude Code is its version, the name of the executable its `claude` symlink points to,
 ---   while its argv0 is "claude")
+---@param script? string the path of the script the interpreter runs, when the backend reports one (rex); without
+---   one it is read from the command line with one `ps` call, which Windows does not have: there it is not found
 ---@return string? tool_name
 ---@return sidekick_ultra.Error? err a failing ps or `is_proc`
-function M.tool_of(configured, pid, words)
+function M.tool_of(configured, pid, words, script)
   if next(configured) == nil then
     return nil
   end
@@ -144,11 +148,18 @@ function M.tool_of(configured, pid, words)
   if name or err or not interpreter then
     return name, err
   end
-  local script, script_err = script_of(pid)
-  if not script then
-    return nil, script_err
+  local name_of_script, script_err
+  if script then
+    name_of_script = procname.script_name(script) or ""
+  elseif WINDOWS then
+    return nil
+  else
+    name_of_script, script_err = script_of(pid)
+    if not name_of_script then
+      return nil, script_err
+    end
   end
-  return M.find(configured, pid, { script })
+  return M.find(configured, pid, { name_of_script })
 end
 
 return M

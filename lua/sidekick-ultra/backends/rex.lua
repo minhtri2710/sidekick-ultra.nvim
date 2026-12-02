@@ -1,6 +1,6 @@
 ---The rex backend: sessions are rex blocks. Every command is `<bin> --autostart=false [-S <server>] <subcommand>`.
----The shapes were checked against a live rex 0.0.1793377904-ge6592f (Rex Beta build 1696) and 0.1.0-preview.27. What is still
----unverified is listed in tests/fixtures/rex/UNVERIFIED.txt.
+---The shapes were checked against a live rex 0.1.0-preview.27. What is still unverified is listed in
+---tests/fixtures/rex/UNVERIFIED.txt.
 local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
@@ -106,11 +106,14 @@ local function view_blocks(view)
 end
 
 ---@param sid string
----@return string[]? ids
+---@return string[]? ids nil with no error when the session is gone (rex exits 3 for a target that is not found)
 ---@return sidekick_ultra.Error? err
 local function block_ids(sid)
   local view, err = exec.json(command("api", "call", "-s", sid, "session.view"))
-  if not view then
+  if err then
+    if err.code == 3 then
+      return nil
+    end
     return nil, err
   end
   local ids = view_blocks(view)
@@ -120,16 +123,22 @@ local function block_ids(sid)
   return ids
 end
 
----The block's foreground process: `{pid, name?, argv0?, cwd?}`, or nil without one. Only pid, name and cwd are kept
----(argv0 is read for the tool match and never stored). Without one, the third value is the block's `last_exit`.
+---The block's foreground process: `{pid, name?, argv0?, script?, cwd?}`, or nil without one. Only pid, name and cwd are
+---kept (argv0 and script are read for the tool match and never stored). Without one, the third value is the block's
+---`last_exit`; the fourth is true when the block is gone: rex removes a block whose command exited 0 (or that was
+---closed), and exits 3 for a target that is not found.
 ---@param sid string
 ---@param bid string
 ---@return table? fg
 ---@return sidekick_ultra.Error? err
 ---@return table? last_exit
+---@return true? gone
 local function foreground(sid, bid)
   local data, err = exec.json(command("block", "call", "-s", sid, "-b", bid, "process"))
-  if not data then
+  if err then
+    if err.code == 3 then
+      return nil, nil, nil, true
+    end
     return nil, err
   end
   if type(data) ~= "table" then
@@ -142,17 +151,18 @@ local function foreground(sid, bid)
   if type(fg) ~= "table" or type(fg.pid) ~= "number" then
     return nil, errors.new("backend_error", "rex printed an unexpected process view")
   end
-  return { pid = fg.pid, name = fg.name, argv0 = fg.argv0, cwd = fg.cwd }
+  return { pid = fg.pid, name = fg.name, argv0 = fg.argv0, script = fg.script, cwd = fg.cwd }
 end
 
 ---The configured tool a foreground process runs. argv0 first, then name: Claude Code's `name` is its version (it is
 ---started through a symlink "claude" to an executable named by its version; the tool does not retitle itself) while its
 ---`argv0` is "claude". A node or python script tool runs as its interpreter until it sets its own title, so then the
----script it runs is tested (see proc).
+---script it runs is tested: rex reports it as `script`, the path as launched. rex reports none for `-e`/`-c` code or
+---for `-m`; then proc reads the command line with `ps`, so a python module is found except on Windows, which has no ps.
 ---@param configured table<string, sidekick_ultra.Tool>
 ---@param fg table
 ---@return string? tool_name
----@return sidekick_ultra.Error? err a failing ps
+---@return sidekick_ultra.Error? err a failing ps or `is_proc`
 local function tool_of(configured, fg)
   local words = {}
   if type(fg.argv0) == "string" then
@@ -161,7 +171,7 @@ local function tool_of(configured, fg)
   if type(fg.name) == "string" then
     table.insert(words, fg.name)
   end
-  return proc.tool_of(configured, fg.pid, words)
+  return proc.tool_of(configured, fg.pid, words, type(fg.script) == "string" and fg.script ~= "" and fg.script or nil)
 end
 
 ---Nil (not running here) when the pid is not visible to this nvim.
@@ -196,7 +206,7 @@ end
 ---@param configured table<string, sidekick_ultra.Tool>
 function M.list(configured)
   local listing, err = exec.json(command("ls", "--json"))
-  if not listing then
+  if err then
     -- Exit 4 is "server unreachable": no server, no sessions.
     if err.code == 4 then
       return {}
@@ -213,10 +223,10 @@ function M.list(configured)
       return nil, errors.new("backend_error", "rex printed an unexpected session list")
     end
     local ids, ids_err = block_ids(entry.session_id)
-    if not ids then
+    if ids_err then
       return nil, ids_err
     end
-    for _, bid in ipairs(ids) do
+    for _, bid in ipairs(ids or {}) do
       local fg, fg_err = foreground(entry.session_id, bid)
       if fg_err then
         return nil, fg_err
@@ -256,14 +266,18 @@ end
 ---@param bid string
 ---@return sidekick_ultra.Session? session
 ---@return sidekick_ultra.Error? err
+---@return true? gone the block is gone, so nothing was left open
 local function started_session(tool, sid, bid)
   local own = { [tool.name] = tool }
   local deadline = now() + exec.DEFAULT_TIMEOUT_MS
   local seen, last_exit
   while true do
-    local fg, fg_err, exit = foreground(sid, bid)
+    local fg, fg_err, exit, gone = foreground(sid, bid)
     if fg_err then
       return nil, fg_err
+    end
+    if gone then
+      return nil, errors.new("backend_error", ("block %s is gone"):format(bid)), true
     end
     seen, last_exit = fg, exit
     if fg then
@@ -288,13 +302,13 @@ local function started_session(tool, sid, bid)
     end
   end
   if not seen then
+    -- rex's error says how it ended ("exit status 1", "signal: killed"); without one, its exit code.
+    local why = last_exit
+      and (type(last_exit.error) == "string" and last_exit.error or ("code %s"):format(tostring(last_exit.exit_code)))
     return nil,
       errors.new(
         "backend_error",
-        ("block %s has no foreground process: its command exited%s"):format(
-          bid,
-          last_exit and " (last_exit " .. vim.json.encode(last_exit) .. ")" or ""
-        )
+        ("block %s has no foreground process%s"):format(bid, why and (": its command exited (%s)"):format(why) or "")
       )
   end
   local what = type(seen.name) == "string" and seen.name
@@ -324,7 +338,7 @@ function M.start(tool, opts)
   local anchor = vim.env.REX_BLOCK
   -- Read before the split, so a failure here leaves no block behind.
   local inspected, inspect_err = exec.json(command("block", "inspect", anchor, "--json"))
-  if not inspected then
+  if inspect_err then
     return nil, inspect_err
   end
   local sid = type(inspected) == "table" and inspected.session_id
@@ -335,7 +349,7 @@ function M.start(tool, opts)
   vim.list_extend(args, exec.env_prefix(opts.env))
   vim.list_extend(args, tool.cmd)
   local created, err = exec.json(command(unpack(args)))
-  if not created then
+  if err then
     return nil, err
   end
   local ids = children(created, "block_ids")
@@ -344,8 +358,8 @@ function M.start(tool, opts)
     return nil, errors.new("backend_error", "rex printed no id for the new block")
   end
 
-  local session, session_err = started_session(tool, sid, bid)
-  if session_err then
+  local session, session_err, gone = started_session(tool, sid, bid)
+  if session_err and not gone then
     session_err.msg = ("%s; block %s was left open"):format(session_err.msg, bid)
   end
   return session, session_err
@@ -359,7 +373,7 @@ end
 local function is_blocked(session)
   local data, err =
     exec.json(command("block", "call", "-s", session.session_id, "-b", session.block_id, "program_status"))
-  if not data then
+  if err then
     return nil, err
   end
   local unexpected = errors.new("backend_error", "rex printed an unexpected program status")

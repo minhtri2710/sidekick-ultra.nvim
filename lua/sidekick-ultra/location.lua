@@ -90,9 +90,12 @@ end
 ---@param dir string
 ---@return string?
 local function relative(name, dir)
-  dir = dir:gsub("/+$", "")
-  if name:sub(1, #dir + 1) == dir .. "/" then
-    return name:sub(#dir + 2)
+  -- Normalized, so a Windows name (`D:\w\a.lua`) compares with its cwd (`d:\w\`); a `$` in a name stays literal.
+  local opts = { expand_env = false }
+  name, dir = vim.fs.normalize(name, opts), vim.fs.normalize(dir, opts)
+  local prefix = dir:sub(-1) == "/" and dir or dir .. "/"
+  if name:sub(1, #prefix) == prefix then
+    return name:sub(#prefix + 1)
   end
 end
 
