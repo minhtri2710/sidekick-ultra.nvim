@@ -280,6 +280,24 @@ describe("actions", function()
       expect.equality(backend.delivered, { "@my file.lua \n" })
     end)
 
+    it("writes a file path relative to the target session's directory, and absolute outside it", function()
+      local sub, other = tmp .. "/sub", tmp .. "/other"
+      vim.fn.mkdir(sub, "p")
+      vim.fn.mkdir(other, "p")
+      local file = sub .. "/a.lua"
+      vim.fn.writefile({ "x" }, file)
+      vim.cmd("cd " .. vim.fn.fnameescape(tmp))
+      vim.cmd("edit " .. vim.fn.fnameescape(file))
+      for _, case in ipairs({ { sub, "@a.lua \n" }, { tmp, "@sub/a.lua \n" }, { other, "@" .. file .. " \n" } }) do
+        registry.reset()
+        backend = fake.backend("herdr", { sessions = { fake.session("herdr", "codex", 1, { cwd = case[1] }) } })
+        registry.register(backend)
+        registry.attach(registry.discover()[1])
+        actions.send({ msg = "{file}" })
+        expect.equality(backend.delivered, { case[2] })
+      end
+    end)
+
     it("evaluates a user context function once per send", function()
       local count = 0
       fake.reset({ claude = { cmd = fake.INSTALLED } }, {
@@ -382,6 +400,26 @@ describe("actions", function()
         expect.equality(backend.delivered, { case.text .. " \n" })
       end)
     end
+
+    it("previews paths relative to the target session's directory, absolute outside it", function()
+      local sub, other = tmp .. "/sub", tmp .. "/other"
+      vim.fn.mkdir(sub, "p")
+      vim.fn.mkdir(other, "p")
+      local file = sub .. "/a.lua"
+      vim.fn.writefile({ "x" }, file)
+      vim.cmd("cd " .. vim.fn.fnameescape(tmp))
+      vim.cmd("edit " .. vim.fn.fnameescape(file))
+      for _, case in ipairs({ { sub, "@a.lua" }, { other, "@" .. file } }) do
+        registry.reset()
+        backend = fake.backend("herdr", { sessions = { fake.session("herdr", "codex", 1, { cwd = case[1] }) } })
+        registry.register(backend)
+        registry.attach(registry.discover()[1])
+        pick.choose = choose("file")
+        actions.prompt({})
+        expect.equality(preview("file"), case[2])
+        expect.equality(backend.delivered, { case[2] .. " \n" })
+      end
+    end)
 
     it("previews the style of the tool picked first, not of another attachable tool", function()
       file_buffer()
@@ -917,6 +955,16 @@ describe("actions", function()
       expect.equality(cap.ids(), { "render_failed", "render_failed" })
       expect.equality(cap.calls[1].msg:find("kaput-source", 1, true) ~= nil, true)
       expect.equality(cap.calls[2].msg:find("kaput-prompt", 1, true) ~= nil, true)
+    end)
+
+    it("writes a file path relative to the window's directory, not the global one", function()
+      local sub = tmp .. "/sub"
+      vim.fn.mkdir(sub, "p")
+      vim.fn.writefile({ "x" }, sub .. "/a.lua")
+      vim.cmd("cd " .. vim.fn.fnameescape(tmp))
+      vim.cmd("edit " .. vim.fn.fnameescape(sub .. "/a.lua"))
+      vim.cmd("lcd " .. vim.fn.fnameescape(sub))
+      expect.equality(actions.render({ msg = "{file}" }), "@a.lua")
     end)
 
     it("returns the rendered text without sending", function()
