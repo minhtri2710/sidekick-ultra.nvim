@@ -501,16 +501,24 @@ describe("rex backend", function()
       })
     end)
 
+    ---Make has("win32") answer `value` for the rest of the case.
+    ---@param value 0|1
+    local function on_windows(value)
+      local orig_has = vim.fn.has
+      MiniTest.finally(function()
+        vim.fn.has = orig_has
+      end)
+      vim.fn.has = function(feature)
+        return feature == "win32" and value or orig_has(feature)
+      end
+    end
+
     -- Windows has no /usr/bin/env (ENOENT on windows-latest, PR #57) and `rex split` no env flag.
     it("refuses a non-empty tool env on Windows before it reads or creates anything", function()
-      local orig_has = vim.fn.has
-      vim.fn.has = function(feature)
-        return feature == "win32" and 1 or orig_has(feature)
-      end
+      on_windows(1)
       opts.env = { SKU_A = "1" }
       rec = started({})
       local session, err = rex.start(claude, opts)
-      vim.fn.has = orig_has
       expect.equality(session, nil)
       expect.equality({ err.id, err.msg, #rec.calls }, {
         "backend_error",
@@ -520,6 +528,7 @@ describe("rex backend", function()
     end)
 
     it("puts a non-empty tool env in front of the command as /usr/bin/env K=V, keys sorted", function()
+      on_windows(0)
       opts.env = { SKU_B = "2", SKU_A = "1" }
       rec = started({
         [split_head .. " /usr/bin/env SKU_A=1 SKU_B=2 claude --resume"] = fixture("split"),

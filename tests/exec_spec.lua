@@ -101,27 +101,19 @@ describe("exec", function()
   end)
 
   it("maps a timeout to backend_error when the child exits by itself on SIGTERM", function()
-    -- Its own exit after the timer's SIGTERM: vim.system turns that into 124 but reports no signal.
-    local system = vim.system
-    MiniTest.finally(function()
-      vim.system = system
-    end)
-    vim.system = function(_, opts)
-      return {
-        wait = function()
-          -- vim.system's own wait runs the loop until its timer has fired.
-          vim.wait(opts.timeout + 20, function() end)
-          return { code = 124, signal = 0, stdout = "", stderr = "" }
-        end,
-      }
-    end
-    local res, err = exec.run({ "tool" }, { timeout_ms = 50 })
+    -- Exit 0 from its own handler: no signal and no 124 tell it is a timeout, only the SIGTERM that was sent.
+    local res, err = exec.run({ "/bin/sh", "-c", "trap 'exit 0' TERM; while :; do /bin/sleep 0.01; done" }, {
+      timeout_ms = 100,
+    })
     expect.equality(res, nil)
-    expect.equality({ err.id, err.msg }, { "backend_error", "tool timed out after 50 ms" })
+    expect.equality({ err.id, err.msg }, { "backend_error", "/bin/sh timed out after 100 ms" })
   end)
 
   it("keeps a child's own exit 124 before the timeout as its result", function()
     local res = exec.run(child("exit", "124", ""))
+    expect.equality(res, { code = 124, stdout = "", stderr = "" })
+    -- Late in its time too: only a SIGTERM the timer sent makes a timeout.
+    res = exec.run({ "/bin/sh", "-c", "/bin/sleep 0.3; exit 124" }, { timeout_ms = 500 })
     expect.equality(res, { code = 124, stdout = "", stderr = "" })
   end)
 
