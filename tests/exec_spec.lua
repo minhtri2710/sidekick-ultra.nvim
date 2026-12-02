@@ -102,6 +102,13 @@ describe("exec", function()
     expect.equality(err.id, "backend_error")
   end)
 
+  it("maps a timeout to backend_error when the child has exited but left its output open", function()
+    -- The child is gone (and reaped) at the deadline, so nothing is signalled; the output is still not complete.
+    local res, err = exec.run(child("orphan"), { timeout_ms = 300 })
+    expect.equality(res, nil)
+    expect.equality({ err.id, err.msg }, { "backend_error", NVIM .. " timed out after 300 ms" })
+  end)
+
   it("keeps a child's own exit 124 before the timeout as its result", function()
     local res = exec.run(child("exit", "124", ""))
     expect.equality(res, { code = 124, stdout = "", stderr = "" })
