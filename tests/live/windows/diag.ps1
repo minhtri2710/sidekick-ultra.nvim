@@ -89,10 +89,13 @@ $new = X rex --autostart=false new sku-live -c $Work --window claude --json '--'
 $sid = try { ($new | ConvertFrom-Json).session_id } catch { $null }
 Write-Host "rex session: $sid"
 if ($sid) {
-  X rex --autostart=false window new -s $sid codex -c $Work --focus=false --json '--' codex "$Bin\stub.js" codex | Out-Null
+  $cx = X rex --autostart=false window new -s $sid codex -c $Work --focus=false --json '--' codex "$Bin\stub.js" codex
   X rex --autostart=false window new -s $sid envdump -c $Work --focus=false --json '--' cmd /c "set > `"$Out\rex-block-env.txt`"" | Out-Null
   Start-Sleep -Seconds 3
   X rex --autostart=false api call -s $sid session.view | Out-Null
+  foreach ($bid in @(($new | ConvertFrom-Json).initial_windows[0].block_ids[0], ($cx | ConvertFrom-Json).block_ids[0])) {
+    X rex --autostart=false block call -s $sid -b $bid process | Out-Null
+  }
   SaveCfg @{}
   Invoke-Nvim rex-out
   X rex --autostart=false new sku-nvim -c $Work --json '--' nvim --headless -u NONE -i NONE -l $Diag $Cfg rex-in | Out-Null

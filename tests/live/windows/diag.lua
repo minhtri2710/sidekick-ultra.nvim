@@ -54,7 +54,7 @@ step("platform", function()
 end)
 
 if phase == "probe" then
-  local tmp = cfg.work .. "/a.lua"
+  local tmp = cfg.work .. (vim.fn.has("win32") == 1 and "\\" or "/") .. "a.lua"
   vim.fn.writefile({ "return 1" }, tmp)
   vim.cmd.edit(vim.fn.fnameescape(tmp))
   local buf = vim.api.nvim_get_current_buf()
