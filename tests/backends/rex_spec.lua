@@ -13,6 +13,8 @@ local expect = MiniTest.expect
 
 local STUB = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/bin/rex"
 local SID = "session:aaaa"
+local SECRET = helper.SECRET
+local WINDOWS = vim.fn.has("win32") == 1
 local ok = helper.ok
 local fixture = helper.fixtures("rex", ".json")
 -- Where the Rex Beta app keeps its CLI; `available()` tries it when `rex` is neither configured nor on PATH.
@@ -31,11 +33,14 @@ local function live(name, patch)
   return vim.json.encode(data)
 end
 
----Replace `exec.run`. `routes` maps the arguments after the global flags (joined by spaces) to its answer (see the
----recorder in tests/helpers/backend.lua). A command without a route fails the case.
+---Replace `exec.run`. `routes` maps the arguments after the global flags (joined by spaces), or `ps` for a `ps` call,
+---to its answer (see the recorder in tests/helpers/backend.lua). A command without a route fails the case.
 ---@param routes table<string, string|table|fun(n: integer, argv: string[]): string|table>
 local function record(routes)
   return helper.record(routes, function(argv)
+    if argv[1] == "ps" then
+      return "ps"
+    end
     local sub = vim.list_slice(argv, argv[3] == "-S" and 5 or 3)
     return table.concat(sub, " "), sub
   end)
@@ -338,14 +343,16 @@ describe("rex backend", function()
 
     before_each(function()
       fake.reset(
-        { claude = { cmd = fake.INSTALLED }, pi = { cmd = fake.INSTALLED } },
+        { aider = { cmd = fake.INSTALLED }, claude = { cmd = fake.INSTALLED }, pi = { cmd = fake.INSTALLED } },
         { rex = { enabled = false, bin = bin } }
       )
     end)
 
-    ---Routes where block a2's foreground is `fg` (pid this nvim).
+    ---Routes where block a2's foreground is `fg` (pid this nvim) and `ps` answers `ps_route`; without one a ps call
+    ---fails the case.
     ---@param fg table name, argv0 and script of the foreground
-    local function node_routes(fg)
+    ---@param ps_route? table|string
+    local function node_routes(fg, ps_route)
       return {
         ["ls --json"] = '{"sessions":[{"session_id":"session:aaaa","label":"work"}]}',
         ["api call -s session:aaaa session.view"] = fixture("view_a"),
@@ -354,25 +361,28 @@ describe("rex backend", function()
         end),
         ["block call -s session:aaaa -b block:a1 process"] = live("process_shell"),
         ["block call -s session:aaaa -b block:a3 process"] = fixture("process_none"),
+        ps = ps_route,
       }
     end
 
     ---@param fg table
+    ---@param ps_line? string the command line `ps` prints for the foreground
     ---@return string[] tools of the listed sessions
-    local function listed(fg)
+    local function listed(fg, ps_line)
       if rec then
         rec.restore()
       end
-      rec = record(node_routes(fg))
+      rec = record(node_routes(fg, ps_line and ps_line .. "\n"))
       local list, err = rex.list(tools.all())
       expect.equality(err, nil)
+      expect.equality(vim.inspect({ list, rec.calls }):find(SECRET, 1, true), nil)
       return vim.tbl_map(function(s)
         return s.tool
       end, list)
     end
 
-    -- rex reports the script an interpreter runs as `script` (none for `-e`/`-c` code or `-m`).
-    it("finds a node tool by the script rex reports and records the interpreter's process", function()
+    -- rex reports the script an interpreter runs as `script` (none for `-e`/`-c` code or `-m`); then no ps runs.
+    it("finds a node tool by the script rex reports, without ps, and records the interpreter's process", function()
       rec = record(node_routes({ name = "node", argv0 = "node", script = "/x/bin/pi" }))
       local pid, name = fake.self_proc()
       local list, err = rex.list(tools.all())
@@ -395,25 +405,48 @@ describe("rex backend", function()
       expect.equality(listed({ name = "22.1.0", argv0 = "/usr/local/bin/node", script = "/x/bin/pi.js" }), { "pi" })
     end)
 
-    it("keeps a block whose script is no tool, or that runs no script, out of the list", function()
+    it("keeps a block whose script is no tool, or that runs code, out of the list", function()
       expect.equality(listed({ name = "node", argv0 = "node", script = "/x/bin/other" }), {})
-      expect.equality(listed({ name = "node", argv0 = "node" }), {})
-      expect.equality(listed({ name = "Python", argv0 = "python3" }), {})
+      expect.equality(listed({ name = "node", argv0 = "node" }, "node -e " .. SECRET), {})
+      expect.equality(listed({ name = "Python", argv0 = "python3" }, "python3 -c " .. SECRET), {})
     end)
 
-    -- Live on rex 0.1.0-preview.27: `python3 -m aider` reports name "Python", argv0 the framework binary, and no script.
-    it("cannot see the module of python -m, which rex does not report", function()
+    -- Live on rex 0.1.0-preview.27 (macOS): `python3 -m aider` reports name "Python", argv0 the framework binary and no
+    -- script. Where ps exists the module is read from its command line; Windows has none, so it is not found there.
+    it("reads the module of python -m with one ps call where rex reports no script, and not on Windows", function()
       local py = "/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
-      expect.equality(listed({ name = "Python", argv0 = py }), {})
+      expect.equality(listed({ name = "Python", argv0 = py }, py .. " -m aider"), WINDOWS and {} or { "aider" })
+      local ps = vim.tbl_filter(function(call)
+        return call.argv[1] == "ps"
+      end, rec.calls)
+      expect.equality(
+        vim.tbl_map(function(call)
+          return call.argv
+        end, ps),
+        WINDOWS and {} or { { "ps", "-ww", "-o", "args=", "-p", tostring((fake.self_proc())) } }
+      )
     end)
 
     it("keeps no part of the script path but its name", function()
-      rec = record(node_routes({ name = "node", argv0 = "node", script = "/x/" .. helper.SECRET .. "/pi" }))
+      expect.equality(listed({ name = "node", argv0 = "node", script = "/x/" .. SECRET .. "/pi" }), { "pi" })
+    end)
+
+    it("maps a failing ps to backend_error without its stdout, where ps runs", function()
+      fake.self_proc()
+      rec = record(node_routes({ name = "node", argv0 = "node" }, {
+        code = 3,
+        stdout = "node /x/bin/pi --api-key " .. SECRET .. "\n",
+        stderr = "ps: boom\nsecond\n",
+      }))
       local list, err = rex.list(tools.all())
-      expect.equality(err, nil)
-      expect.equality(#list, 1)
-      expect.equality(list[1].tool, "pi")
-      expect.equality(vim.inspect({ list, rec.calls }):find(helper.SECRET, 1, true), nil)
+      if WINDOWS then
+        expect.equality({ list, err }, { {}, nil })
+        return
+      end
+      expect.equality(list, nil)
+      expect.equality({ err.id, err.code }, { "backend_error", 3 })
+      expect.equality(err.msg:find("ps: boom", 1, true) ~= nil, true)
+      expect.equality(vim.inspect({ err, rec.calls }):find(SECRET, 1, true), nil)
     end)
 
     it("finds a node tool whose process name is the interpreter and whose argv0 is its launcher", function()

@@ -28,7 +28,8 @@ Verified live:
                            name "node", argv0 the node binary and `script` the path as launched (`.../bin/gemini`
                            through a bin-link, `.../dist/index.js` when run directly). On Windows (GitHub runner) it
                            reports name "node.exe", argv0 "node" and the script's path. `python3 -m aider` reports name
-                           "Python", argv0 the framework binary and no `script`, so a module is not found on rex.
+                           "Python", argv0 the framework binary and no `script`; the backend then reads the module with ps
+                           (rex.list found aider live on macOS; not on Windows, which has no ps).
 
 Still unverified:
   rediscovery of a two-block layer

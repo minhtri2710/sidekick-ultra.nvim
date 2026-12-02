@@ -5,7 +5,6 @@ local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
-local procname = require("sidekick-ultra.procname")
 
 ---@type sidekick_ultra.Backend
 local M = { name = "rex" }
@@ -149,8 +148,8 @@ end
 ---The configured tool a foreground process runs. argv0 first, then name: Claude Code's `name` is its version (it is
 ---started through a symlink "claude" to an executable named by its version; the tool does not retitle itself) while its
 ---`argv0` is "claude". A node or python script tool runs as its interpreter until it sets its own title, so then the
----script it runs is tested: rex reports it as `script`, the path as launched (none for `-e`/`-c` code or for `-m`, so a
----python module is never found on rex).
+---script it runs is tested: rex reports it as `script`, the path as launched. rex reports none for `-e`/`-c` code or
+---for `-m`; then proc reads the command line with `ps`, so a python module is found except on Windows, which has no ps.
 ---@param configured table<string, sidekick_ultra.Tool>
 ---@param fg table
 ---@return string? tool_name
@@ -163,9 +162,7 @@ local function tool_of(configured, fg)
   if type(fg.name) == "string" then
     table.insert(words, fg.name)
   end
-  return proc.tool_of(configured, fg.pid, words, function()
-    return type(fg.script) == "string" and procname.script_name(fg.script) or ""
-  end)
+  return proc.tool_of(configured, fg.pid, words, type(fg.script) == "string" and fg.script or nil)
 end
 
 ---Nil (not running here) when the pid is not visible to this nvim.
