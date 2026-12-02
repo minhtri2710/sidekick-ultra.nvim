@@ -75,7 +75,7 @@ end
 ---@return boolean delivered every step was accepted
 local function deliver(state, segments, submit)
   local session = state.session
-  local text = location.format(segments, state.tool.location)
+  local text = location.format(segments, state.tool.location, session.cwd)
   if state.tool.mux_focus then
     if not call(session, "send", FOCUS_IN, state.tool) then
       return false
@@ -147,7 +147,7 @@ function M.prompt(opts, range)
       return {
         name = name,
         display = render.display(name),
-        preview = { text = location.format(renders[name], state.tool.location) },
+        preview = { text = location.format(renders[name], state.tool.location, state.session.cwd) },
       }
     end, listed)
     picker.select(items, function(item)
@@ -203,12 +203,14 @@ end
 ---@return string? text
 ---@return sidekick_ultra.Error? err
 function M.render(opts)
-  local segments, err = render.build(opts or {}, capture())
+  local snap = capture()
+  local segments, err = render.build(opts or {}, snap)
   if err then
     errors.notify(err)
     return nil, err
   end
-  return location.format(segments or {}), nil
+  -- No target: paths are written relative to the editor window's directory.
+  return location.format(segments or {}, nil, snap.cwd), nil
 end
 
 return M

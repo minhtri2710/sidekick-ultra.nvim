@@ -34,7 +34,7 @@ or call `require("sidekick-ultra").setup({})` yourself. `setup()` validates the 
   herdr = { enabled = true },
   rex = {
     enabled = true,
-    bin = nil,    -- non-empty path to the rex binary; default: rex on PATH, then the Rex Beta app bundle
+    bin = nil,    -- non-empty path to the rex binary; default: rex on PATH, then the Rex app bundle
     server = nil, -- non-empty; passed to rex as -S <server>
   },
   tmux = {

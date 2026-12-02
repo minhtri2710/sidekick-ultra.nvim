@@ -23,12 +23,14 @@ describe("context.sources", function()
   ---@param name string
   ---@param style? string
   local function run(name, style)
-    local lines = builtin[name](snapshot.capture())
+    local snap = snapshot.capture()
+    local lines = builtin[name](snap)
     if not lines then
       return nil
     end
+    -- Written for a target in the editor's directory.
     return vim.tbl_map(function(line)
-      return location.format(type(line) == "string" and { line } or line, style)
+      return location.format(type(line) == "string" and { line } or line, style, snap.cwd)
     end, lines)
   end
 

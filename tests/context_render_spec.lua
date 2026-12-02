@@ -21,11 +21,13 @@ describe("context.render", function()
   ---@param opts table
   ---@param style? string
   local function run(opts, style)
-    local segments, err = render.build(opts, snapshot.capture())
+    local snap = snapshot.capture()
+    local segments, err = render.build(opts, snap)
     if not segments then
       return nil, err
     end
-    return location.format(segments, style)
+    -- Written for a target in the editor's directory.
+    return location.format(segments, style, snap.cwd)
   end
 
   ---Whether the message of `err` holds every token of `has` and none of `lacks`.
@@ -246,7 +248,7 @@ describe("context.render", function()
       vim.fn.writefile({ "x" }, file)
       vim.cmd.edit(file)
       local segments = render.build({ msg = "see {file}" }, snapshot.capture())
-      expect.equality(location.format(segments, "plain"), "see @" .. location.path(0, snapshot.capture().cwd))
+      expect.equality(location.format(segments, "plain"), "see @" .. location.path(0))
       expect.equality(location.format(segments, "claude"):find('@"', 1, true) ~= nil, true)
     end)
 
