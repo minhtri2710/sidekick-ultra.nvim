@@ -85,6 +85,26 @@ if ($up) {
     X herdr pane get $p | Out-Null
     X herdr pane close $p | Out-Null
   }
+  # A global npm prefix whose path holds a space (%AppData%\npm under a user name with a space): the stub shim and the
+  # real claude-code, each with and without arguments. What argv does herdr report for the cmd.exe in front?
+  $Sp = "$R\npm sp"
+  New-Item -ItemType Directory -Force $Sp | Out-Null
+  Copy-Item "$Bin\claude.js" "$Sp\stubclaude.js"
+  Set-Content -Encoding ascii "$Sp\stubclaude.cmd" "@node `"%~dp0stubclaude.js`" claude %*"
+  X npm install --global --prefix $Sp --no-audit --no-fund '@anthropic-ai/claude-code' | Out-Null
+  foreach ($line in @("& '$Sp\stubclaude.cmd'", "& '$Sp\stubclaude.cmd' --resume x", "& '$Sp\claude.cmd'", "& '$Sp\claude.cmd' --resume")) {
+    $p = ((X herdr pane split --pane $A --direction down --cwd $Work --no-focus) | ConvertFrom-Json).result.pane.pane_id
+    Write-Host "== spaced prefix: $line"
+    X herdr pane run $p $line | Out-Null
+    Start-Sleep -Seconds 8
+    $info = X herdr pane process-info --pane $p
+    try {
+      ($info | ConvertFrom-Json).result.process_info.foreground_processes | ForEach-Object {
+        Write-Host ("FG pid={0} argv0={1} argv={2}" -f $_.pid, $_.argv0, ($_.argv | ConvertTo-Json -Compress))
+      }
+    } catch { Write-Host "process-info not parsed" }
+    X herdr pane close $p | Out-Null
+  }
   X herdr pane run $C "nvim --headless -u NONE -i NONE -l '$Diag' '$Cfg' herdr-in" | Out-Null
   WaitDone herdr-in 90
   X herdr pane read $C --source recent --lines 40 | Out-Null
