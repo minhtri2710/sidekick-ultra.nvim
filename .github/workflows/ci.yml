@@ -14,11 +14,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install stylua 2.6.0 and selene 0.33.0
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSLo "$RUNNER_TEMP/stylua.zip" https://github.com/JohnnyMorganz/StyLua/releases/download/v2.6.0/stylua-linux-x86_64.zip
           curl -fsSLo "$RUNNER_TEMP/selene.zip" https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-linux.zip
+          shasum -a 256 -c <<EOF
+          a485f72bbfa22e4642e77a84b5edc2611a5cab7477b34e2e709dd8f78e919895  $RUNNER_TEMP/stylua.zip
+          713a9c35758e51ca008a00f6fdc2bdfe36504a04212f06e63013fa5a6fe41168  $RUNNER_TEMP/selene.zip
+          EOF
           unzip -q -d "$RUNNER_TEMP/bin" "$RUNNER_TEMP/stylua.zip"
           unzip -q -d "$RUNNER_TEMP/bin" "$RUNNER_TEMP/selene.zip"
           chmod +x "$RUNNER_TEMP/bin/stylua" "$RUNNER_TEMP/bin/selene"
@@ -32,19 +38,28 @@ jobs:
         include:
           - os: ubuntu-24.04
             nvim_asset: nvim-linux-x86_64
+            sha_0_12_6: 474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87
+            sha_0_11_2: a9b24157672eb218ff3e33ef3f8c08db26f8931c5c04bdb0e471371dd1dfe63e
           - os: macos-15
             nvim_asset: nvim-macos-arm64
+            sha_0_12_6: 1dbd148222b051ba6c307c4d17a318ed083df018a4f6a5a0ce46955ffc9ab87b
+            sha_0_11_2: e14c092d91f81ec5f1d533baae2b20730e93316eb4aafec0d2d00f0e0193d39e
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Neovim 0.12.6 and the 0.11.2 floor
         run: |
-          for v in 0.12.6 0.11.2; do
-            mkdir -p "$RUNNER_TEMP/nvim-$v"
-            curl -fsSL "https://github.com/neovim/neovim/releases/download/v$v/${{ matrix.nvim_asset }}.tar.gz" \
-              | tar -xz -C "$RUNNER_TEMP/nvim-$v"
-          done
+          fetch() {
+            curl -fsSLo "$RUNNER_TEMP/nvim-$1.tar.gz" "https://github.com/neovim/neovim/releases/download/v$1/${{ matrix.nvim_asset }}.tar.gz"
+            echo "$2  $RUNNER_TEMP/nvim-$1.tar.gz" | shasum -a 256 -c
+            mkdir -p "$RUNNER_TEMP/nvim-$1"
+            tar -xzf "$RUNNER_TEMP/nvim-$1.tar.gz" -C "$RUNNER_TEMP/nvim-$1"
+          }
+          fetch 0.12.6 ${{ matrix.sha_0_12_6 }}
+          fetch 0.11.2 ${{ matrix.sha_0_11_2 }}
           echo "$RUNNER_TEMP/nvim-0.12.6/${{ matrix.nvim_asset }}/bin" >> "$GITHUB_PATH"
       - run: make test
       - run: make test-floor NVIM_FLOOR="$RUNNER_TEMP/nvim-0.11.2/${{ matrix.nvim_asset }}/bin/nvim"
