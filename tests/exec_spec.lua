@@ -88,10 +88,12 @@ describe("exec", function()
     expect.equality(vim.fn.execute("messages"):find(secret, 1, true), nil)
   end)
 
-  it("maps a timeout to backend_error", function()
-    local res, err = exec.run(child("wait"), { timeout_ms = 100 })
+  it("maps a timeout to backend_error when the child exits by itself on SIGTERM", function()
+    -- nvim exits 1 from its own handler ("Caught deadly signal"): no signal and no 124 tell it is a timeout, only the
+    -- SIGTERM that was sent. 500 ms, so the handler is in place. Windows has no handler: TerminateProcess ends it.
+    local res, err = exec.run(child("wait"), { timeout_ms = 500 })
     expect.equality(res, nil)
-    expect.equality({ err.id, err.msg }, { "backend_error", NVIM .. " timed out after 100 ms" })
+    expect.equality({ err.id, err.msg }, { "backend_error", NVIM .. " timed out after 500 ms" })
   end)
 
   it("maps a timeout to backend_error when the child ignores SIGTERM and is killed with SIGKILL", function()
@@ -100,20 +102,11 @@ describe("exec", function()
     expect.equality(err.id, "backend_error")
   end)
 
-  it("maps a timeout to backend_error when the child exits by itself on SIGTERM", function()
-    -- Exit 0 from its own handler: no signal and no 124 tell it is a timeout, only the SIGTERM that was sent.
-    local res, err = exec.run({ "/bin/sh", "-c", "trap 'exit 0' TERM; while :; do /bin/sleep 0.01; done" }, {
-      timeout_ms = 100,
-    })
-    expect.equality(res, nil)
-    expect.equality({ err.id, err.msg }, { "backend_error", "/bin/sh timed out after 100 ms" })
-  end)
-
   it("keeps a child's own exit 124 before the timeout as its result", function()
     local res = exec.run(child("exit", "124", ""))
     expect.equality(res, { code = 124, stdout = "", stderr = "" })
     -- Late in its time too: only a SIGTERM the timer sent makes a timeout.
-    res = exec.run({ "/bin/sh", "-c", "/bin/sleep 0.3; exit 124" }, { timeout_ms = 500 })
+    res = exec.run(child("late", "1000", "124"), { timeout_ms = 2000 })
     expect.equality(res, { code = 124, stdout = "", stderr = "" })
   end)
 
