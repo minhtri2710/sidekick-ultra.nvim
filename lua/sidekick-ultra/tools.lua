@@ -7,7 +7,7 @@ local location = require("sidekick-ultra.location")
 ---@field cmd? string[] non-empty; required for a tool that is not built in
 ---@field env? table<string, string>
 ---@field url? string
----@field is_proc? string|fun(proc: sidekick_ultra.ProcInfo): boolean Vim regex or predicate; default: the basename of `cmd[1]` as a word
+---@field is_proc? string|fun(proc: sidekick_ultra.ProcInfo): boolean Vim regex or predicate; default: the basename of `cmd[1]`, as the whole program name
 ---@field mux_focus? boolean send a focus-in sequence before input
 ---@field location? sidekick_ultra.LocationStyle
 
@@ -31,40 +31,34 @@ local function matcher(re)
   end
 end
 
----The program as one whole word. An edge that is a keyword character keeps `\<` or `\>`; a non-word edge (`c++`) has
----no word boundary to anchor on, so it asks only that no keyword character touches it. The edge is read with `\k`,
----the character class `\<` and `\>` use. The edge is read once, with the 'iskeyword' of the buffer current at that
----time, and the match runs under the current buffer's; the two agree only when both buffers share 'iskeyword'.
----@param program string
----@return fun(proc: sidekick_ultra.ProcInfo): boolean
-local function word(program)
-  if program == "" then
-    return function()
-      return false
-    end
-  end
-  local first = vim.regex("^\\k"):match_str(program) and "\\<" or "\\k\\@<!"
-  local last = vim.regex("\\k$"):match_str(program) and "\\>" or "\\k\\@!"
-  return matcher(first .. vim.fn.escape(program, "\\.*~[]^$/") .. last)
+local EXECUTABLE_EXT = { bat = true, cmd = true, com = true, exe = true }
+
+---A program name without its Windows executable extension (`claude.exe`, `claude.CMD`), which names the same program.
+---@param name string
+---@return string
+local function stem(name)
+  local base, ext = name:match("^(.+)%.(%w+)$")
+  return base and EXECUTABLE_EXT[ext:lower()] and base or name
 end
 
-local copilot = word("copilot")
+---The program by its whole name: a send goes to whatever passes, so `claude-helper` or `my-claude` is not `claude`.
+---@param program string
+---@return fun(proc: sidekick_ultra.ProcInfo): boolean
+local function named(program)
+  local want = stem(program)
+  return function(proc)
+    return want ~= "" and stem(proc.cmd) == want
+  end
+end
 
 ---@type table<string, sidekick_ultra.ToolConfig>
 local BUILTIN = {
   aider = { cmd = { "aider" }, url = "https://github.com/Aider-AI/aider" },
   -- Installed as `q`, runs as `qchat`.
-  amazon_q = { cmd = { "q" }, is_proc = "\\<qchat\\>", url = "https://github.com/aws/amazon-q-developer-cli" },
+  amazon_q = { cmd = { "q" }, is_proc = named("qchat"), url = "https://github.com/aws/amazon-q-developer-cli" },
   claude = { cmd = { "claude" }, url = "https://github.com/anthropics/claude-code", location = "claude" },
   codex = { cmd = { "codex" }, url = "https://github.com/openai/codex" },
-  copilot = {
-    cmd = { "copilot", "--banner" },
-    url = "https://github.com/github/copilot-cli",
-    -- It also runs a language server whose command line contains "copilot".
-    is_proc = function(proc)
-      return copilot(proc) and not proc.cmd:find("language-server", 1, true)
-    end,
-  },
+  copilot = { cmd = { "copilot", "--banner" }, url = "https://github.com/github/copilot-cli" },
   crush = { cmd = { "crush" }, url = "https://github.com/charmbracelet/crush" },
   cursor = { cmd = { "cursor-agent" }, url = "https://cursor.com/cli" },
   gemini = { cmd = { "gemini" }, url = "https://github.com/google-gemini/gemini-cli", location = "escaped" },
@@ -149,7 +143,7 @@ local function build(name, spec)
   if type(is_proc) == "string" then
     is_proc = matcher(is_proc)
   elseif is_proc == nil then
-    is_proc = word(vim.fs.basename(spec.cmd[1]))
+    is_proc = named(vim.fs.basename(spec.cmd[1]))
   end
   return {
     name = name,
