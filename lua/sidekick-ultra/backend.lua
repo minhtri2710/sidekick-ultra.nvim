@@ -56,8 +56,8 @@ local errors = require("sidekick-ultra.errors")
 ---those of the new pane or block's current foreground (or shell) process, with the name read through
 ---`proc.name(pid)`. The shell allowance holds only where the shell stays for the pane's lifetime; a backend whose
 ---shell execs the tool (rex) records the tool, so its start waits until the foreground shows as the tool. The next
----discovery replaces the record by id. A start that fails once it has the id of the new pane or block either closes it
----or says in its error that it was left open.
+---discovery replaces the record by id. A start that fails once it has the id of the new pane or block closes it, says
+---in its error that it is already gone, or says that it was left open.
 ---@field start fun(tool: sidekick_ultra.Tool, opts: sidekick_ultra.StartOpts): sidekick_ultra.Session?, sidekick_ultra.Error?
 ---Deliver `text` as literal input, with no implicit Enter. `tool` is the session's tool. A backend that reads an agent
 ---state guards here with `guard_send`; a refusal sends nothing. Returns a truthy value, or nil and the error.

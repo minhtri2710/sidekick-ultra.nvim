@@ -1,5 +1,5 @@
--- The fixtures in tests/fixtures/rex follow the shapes a live rex 0.0.1793377904-ge6592f (Rex Beta build 1696) printed
--- in D3. What is still unverified is listed in UNVERIFIED.txt there.
+-- The fixtures in tests/fixtures/rex follow the shapes a live rex printed (0.0.1793377904-ge6592f in D3, 0.1.0-preview.27
+-- on 2026-12-02). What is still unverified is listed in UNVERIFIED.txt there.
 local contract = require("sidekick-ultra.backend")
 local exec = require("sidekick-ultra.exec")
 local fake = require("tests.helpers.fake")
@@ -17,8 +17,8 @@ local SECRET = helper.SECRET
 local WINDOWS = vim.fn.has("win32") == 1
 local ok = helper.ok
 local fixture = helper.fixtures("rex", ".json")
--- Where the Rex Beta app keeps its CLI; `available()` tries it when `rex` is neither configured nor on PATH.
-local BUNDLE = "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+-- Where the Rex app keeps its CLI; `available()` tries it when `rex` is neither configured nor on PATH.
+local BUNDLE = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
 ---A process fixture whose foreground pid is this nvim, so `nvim_get_proc` finds it.
 ---@param name string
@@ -76,7 +76,7 @@ describe("rex backend", function()
     vim.fn.writefile(vim.fn.readfile(STUB), bin)
     vim.uv.fs_chmod(bin, 493)
     bin = vim.fn.exepath(bin)
-    for _, var in ipairs({ "TERM_PROGRAM", "REX_SESSION", "REX_BLOCK", "PATH" }) do
+    for _, var in ipairs({ "TERM_PROGRAM", "REX_BLOCK", "PATH" }) do
       env[var] = vim.env[var]
     end
     orig_executable = vim.fn.executable
@@ -85,7 +85,7 @@ describe("rex backend", function()
 
   after_each(function()
     vim.fn.executable = orig_executable
-    for _, var in ipairs({ "TERM_PROGRAM", "REX_SESSION", "REX_BLOCK", "PATH" }) do
+    for _, var in ipairs({ "TERM_PROGRAM", "REX_BLOCK", "PATH" }) do
       vim.env[var] = env[var]
     end
     vim.fn.delete(dir, "rf")
@@ -124,19 +124,18 @@ describe("rex backend", function()
   end)
 
   describe("inside", function()
-    local function inside(term, session_id, block_id)
-      vim.env.TERM_PROGRAM, vim.env.REX_SESSION, vim.env.REX_BLOCK = term, session_id, block_id
+    local function inside(term, block_id)
+      vim.env.TERM_PROGRAM, vim.env.REX_BLOCK = term, block_id
       return rex.inside()
     end
 
-    it("needs TERM_PROGRAM=rex with REX_SESSION and REX_BLOCK set", function()
-      expect.equality(inside("rex", SID, "block:a1"), true)
-      expect.equality(inside("herdr", SID, "block:a1"), false)
-      expect.equality(inside(nil, SID, "block:a1"), false)
-      expect.equality(inside("rex", nil, "block:a1"), false)
-      expect.equality(inside("rex", SID, nil), false)
-      expect.equality(inside("rex", "", "block:a1"), false)
-      expect.equality(inside("rex", SID, ""), false)
+    -- rex 0.1.0-preview.27 gives a block TERM_PROGRAM, REX_BLOCK and REX_BIN_DIR, and no REX_SESSION.
+    it("needs TERM_PROGRAM=rex with REX_BLOCK set", function()
+      expect.equality(inside("rex", "block:a1"), true)
+      expect.equality(inside("herdr", "block:a1"), false)
+      expect.equality(inside(nil, "block:a1"), false)
+      expect.equality(inside("rex", nil), false)
+      expect.equality(inside("rex", ""), false)
     end)
   end)
 
@@ -301,14 +300,53 @@ describe("rex backend", function()
         "block call -s session:aaaa -b block:a2 process",
       }) do
         local r = routes()
-        r[step] = { code = 3, stdout = "", stderr = "target not found" }
+        r[step] = { code = 1, stdout = "", stderr = "boom" }
         rec = record(r)
         local list, err = rex.list(tools.all())
         rec.restore()
         rec = nil
         expect.equality(list, nil)
-        expect.equality({ err.id, err.code }, { "backend_error", 3 })
+        expect.equality({ err.id, err.code }, { "backend_error", 1 })
       end
+    end)
+
+    -- rex exits 3 for a session that is not found too (probed on 0.1.0-preview.27): one can go between ls and its view.
+    it("skips a session that is gone by its view", function()
+      local r = routes()
+      r["api call -s session:aaaa session.view"] = {
+        code = 3,
+        stdout = "",
+        stderr = 'Error: session target "session:aaaa" not found',
+      }
+      rec = record(r)
+      local list, err = rex.list(tools.all())
+      expect.equality(err, nil)
+      expect.equality(
+        vim.tbl_map(function(s)
+          return s.block_id
+        end, list),
+        { "block:b1" }
+      )
+    end)
+
+    -- Live on 0.1.0-preview.27: a block whose command exited 0 is removed, and `process` on it exits 3 ("block target
+    -- ... not found"). A block can go between session.view and its process call.
+    it("skips a block that is gone by its process call", function()
+      local r = routes()
+      r["block call -s session:aaaa -b block:a2 process"] = {
+        code = 3,
+        stdout = "",
+        stderr = 'Error: block target "block:a2" not found',
+      }
+      rec = record(r)
+      local list, err = rex.list(tools.all())
+      expect.equality(err, nil)
+      expect.equality(
+        vim.tbl_map(function(s)
+          return s.block_id
+        end, list),
+        { "block:b1" }
+      )
     end)
 
     it("maps malformed responses to backend_error", function()
@@ -320,6 +358,11 @@ describe("rex backend", function()
         { "api call -s session:aaaa session.view", '{"windows":[{"layers":[{"blocks":[{"label":"x"}]}]}]}' },
         { "block call -s session:aaaa -b block:a1 process", fixture("process_bad") },
         { "block call -s session:aaaa -b block:a1 process", '"x"' },
+        { "block call -s session:aaaa -b block:a1 process", "false" },
+        { "block call -s session:aaaa -b block:a1 process", "null" },
+        { "api call -s session:aaaa session.view", "false" },
+        { "ls --json", "null" },
+        { "ls --json", "false" },
       }
       for _, case in ipairs(cases) do
         local r = routes()
@@ -328,8 +371,7 @@ describe("rex backend", function()
         local list, err = rex.list(tools.all())
         rec.restore()
         rec = nil
-        expect.equality(list, nil)
-        expect.equality(err.id, "backend_error")
+        expect.equality({ case, list, err and err.id }, { case, nil, "backend_error" })
       end
     end)
   end)
@@ -503,7 +545,7 @@ describe("rex backend", function()
   end)
 
   describe("start", function()
-    local claude, opts, new_process, split_head, split_key, orig_hrtime, orig_wait, orig_name, clock
+    local claude, opts, new_process, inspect_key, split_head, split_key, orig_hrtime, orig_wait, orig_name, clock
     before_each(function()
       -- `start` polls on a clock that moves only through `vim.wait`: the specs take no real wait.
       orig_hrtime, orig_wait, orig_name, clock = vim.uv.hrtime, vim.wait, proc.name, 0
@@ -521,20 +563,27 @@ describe("rex backend", function()
       claude = vim.tbl_extend("force", tools.get("claude"), { cmd = { "claude", "--resume" } })
       opts = { cwd = "/tmp/sku-proj-a", env = {} }
       new_process = "block call -s session:aaaa -b block:new1 process"
+      inspect_key = "block inspect block:a1 --json"
       split_head = "split -s session:aaaa -b block:a1 --split=right -c /tmp/sku-proj-a --focus=false --json --"
       split_key = split_head .. " claude --resume"
-      vim.env.TERM_PROGRAM, vim.env.REX_SESSION, vim.env.REX_BLOCK = "rex", SID, "block:a1"
+      vim.env.TERM_PROGRAM, vim.env.REX_BLOCK = "rex", "block:a1"
     end)
+
+    ---`record` with the inspect of nvim's own block answered, as every start reads it first.
+    local function started(routes)
+      return record(vim.tbl_extend("keep", routes, { [inspect_key] = fixture("inspect") }))
+    end
 
     after_each(function()
       vim.uv.hrtime, vim.wait, proc.name = orig_hrtime, orig_wait, orig_name
     end)
 
     it("splits right of nvim's own block by id, unfocused, with the cwd and the tool command", function()
-      rec = record({ [split_key] = fixture("split"), [new_process] = live("process_claude") })
+      rec = started({ [split_key] = fixture("split"), [new_process] = live("process_claude") })
       local session, err = rex.start(claude, opts)
       expect.equality(err, nil)
-      expect.equality(rec.subs[1], {
+      expect.equality(rec.subs[1], { "block", "inspect", "block:a1", "--json" })
+      expect.equality(rec.subs[2], {
         "split",
         "-s",
         SID,
@@ -564,7 +613,7 @@ describe("rex backend", function()
 
     it("puts a non-empty tool env in front of the command as /usr/bin/env K=V, keys sorted", function()
       opts.env = { SKU_B = "2", SKU_A = "1" }
-      rec = record({
+      rec = started({
         [split_head .. " /usr/bin/env SKU_A=1 SKU_B=2 claude --resume"] = fixture("split"),
         [new_process] = live("process_claude"),
       })
@@ -579,7 +628,7 @@ describe("rex backend", function()
       proc.name = function()
         return execed and "claude" or "fish"
       end
-      rec = record({
+      rec = started({
         [split_key] = fixture("split"),
         [new_process] = function(n)
           execed = n > 1
@@ -593,13 +642,13 @@ describe("rex backend", function()
         { session.id, session.tool, session.pid, session.proc_name },
         { "rex:block:new1", "claude", pid, "claude" }
       )
-      expect.equality(#rec.subs, 3)
+      expect.equality(#rec.subs, 4)
       registry.register(rex)
       expect.equality(registry.is_running(session), true)
     end)
 
     it("fails closed, leaving the block open, when the foreground never shows as the tool", function()
-      rec = record({ [split_key] = fixture("split"), [new_process] = live("process_shell") })
+      rec = started({ [split_key] = fixture("split"), [new_process] = live("process_shell") })
       local session, err = rex.start(claude, opts)
       expect.equality(session, nil)
       expect.equality({ err.id, err.msg }, {
@@ -611,29 +660,48 @@ describe("rex backend", function()
       expect.equality(rec.subs[#rec.subs][1], "block")
     end)
 
-    it("fails closed, naming last_exit, when the block's foreground is gone", function()
-      rec = record({
-        [split_key] = fixture("split"),
-        [new_process] = '{"last_exit":{"code":3},"home":"/tmp/sku-home"}',
-      })
+    -- Live on 0.1.0-preview.27: a block whose command exited non-zero stays, with no foreground (process_none.json).
+    it("fails closed, naming the exit code, when the block's command exited non-zero", function()
+      rec = started({ [split_key] = fixture("split"), [new_process] = fixture("process_none") })
       local session, err = rex.start(claude, opts)
       expect.equality(session, nil)
       expect.equality({ err.id, err.msg }, {
         "backend_error",
-        'block block:new1 has no foreground process: its command exited (last_exit {"code":3}); '
-          .. "block block:new1 was left open",
+        "block block:new1 has no foreground process: its command exited (exit status 1); block block:new1 was left open",
       })
       rec.restore()
-      rec = record({ [split_key] = fixture("split"), [new_process] = '{"last_exit":null,"home":"/tmp/sku-home"}' })
+      rec = started({ [split_key] = fixture("split"), [new_process] = '{"last_exit":null,"home":"/tmp/sku-home"}' })
       session, err = rex.start(claude, opts)
       expect.equality(session, nil)
-      expect.equality(err.msg:find("its command exited; block block:new1 was left open", 1, true) ~= nil, true)
+      expect.equality(err.msg, "block block:new1 has no foreground process; block block:new1 was left open")
+      rec.restore()
+      rec = started({
+        [split_key] = fixture("split"),
+        [new_process] = '{"last_exit":{"exit_code":-1},"home":"/tmp/sku-home"}',
+      })
+      session, err = rex.start(claude, opts)
+      expect.equality(
+        err.msg,
+        "block block:new1 has no foreground process: its command exited (code -1); block block:new1 was left open"
+      )
+    end)
+
+    -- Live on 0.1.0-preview.27: a block whose command exited 0 is removed; `process` on it exits 3.
+    it("fails closed without claiming the block was left open when the block is gone", function()
+      rec = started({
+        [split_key] = fixture("split"),
+        [new_process] = { code = 3, stdout = "", stderr = 'Error: block target "block:new1" not found' },
+      })
+      local session, err = rex.start(claude, opts)
+      expect.equality(session, nil)
+      expect.equality({ err.id, err.msg }, { "backend_error", "block block:new1 is gone" })
+      expect.equality({ #rec.subs, clock }, { 3, 0 })
     end)
 
     it("returns a failing process call at once, leaving the block open", function()
-      rec = record({
+      rec = started({
         [split_key] = fixture("split"),
-        [new_process] = { code = 4, stdout = "", stderr = "block not found" },
+        [new_process] = { code = 4, stdout = "", stderr = "server unreachable" },
       })
       local session, err = rex.start(claude, opts)
       expect.equality(session, nil)
@@ -642,11 +710,11 @@ describe("rex backend", function()
         4,
         true,
       })
-      expect.equality({ #rec.subs, clock }, { 2, 0 })
+      expect.equality({ #rec.subs, clock }, { 3, 0 })
     end)
 
     it("fails with backend_error when the tool's pid is not visible to nvim", function()
-      rec = record({
+      rec = started({
         [split_key] = fixture("split"),
         [new_process] = live("process_claude", function(fg)
           fg.pid = 99999999
@@ -661,7 +729,7 @@ describe("rex backend", function()
     end)
 
     it("says the block was left open when its foreground reports no working directory", function()
-      rec = record({
+      rec = started({
         [split_key] = fixture("split"),
         [new_process] = live("process_claude", function(fg)
           fg.cwd = nil
@@ -673,18 +741,42 @@ describe("rex backend", function()
     end)
 
     it("maps a failing split to backend_error and reads nothing else", function()
-      rec = record({ [split_key] = { code = 3, stdout = "", stderr = "target not found" } })
+      rec = started({ [split_key] = { code = 3, stdout = "", stderr = "target not found" } })
       local session, err = rex.start(claude, opts)
       expect.equality(session, nil)
       expect.equality({ err.id, err.code }, { "backend_error", 3 })
-      expect.equality(#rec.subs, 1)
+      expect.equality(#rec.subs, 2)
+    end)
+
+    it("maps a failing inspect of nvim's block to backend_error and splits nothing", function()
+      rec = record({ [inspect_key] = { code = 3, stdout = "", stderr = "block not found" } })
+      local session, err = rex.start(claude, opts)
+      expect.equality(session, nil)
+      expect.equality({ err.id, err.code, #rec.subs }, { "backend_error", 3, 1 })
+    end)
+
+    it("maps an inspect without a session id to backend_error and splits nothing", function()
+      for _, reply in ipairs({ '{"block":{"block_id":"block:a1"}}', "7", "null", "false" }) do
+        rec = record({ [inspect_key] = reply })
+        local session, err = rex.start(claude, opts)
+        expect.equality(session, nil)
+        expect.equality(
+          { err.id, err.msg, #rec.subs },
+          { "backend_error", "rex printed no session for block block:a1", 1 }
+        )
+        rec.restore()
+      end
+      rec = nil
     end)
 
     it("maps a split response without a block id to backend_error", function()
-      rec = record({ [split_key] = '{"block_ids":[]}' })
-      local session, err = rex.start(claude, opts)
-      expect.equality(session, nil)
-      expect.equality(err.id, "backend_error")
+      for _, reply in ipairs({ '{"block_ids":[]}', "null", "false" }) do
+        rec = started({ [split_key] = reply })
+        local session, err = rex.start(claude, opts)
+        expect.equality({ reply, session, err and err.id }, { reply, nil, "backend_error" })
+        rec.restore()
+      end
+      rec = nil
     end)
   end)
 
@@ -745,6 +837,8 @@ describe("rex backend", function()
         ok(""),
         ok('"blocked"'),
         ok(fixture("status_bad")),
+        ok("null"),
+        ok("false"),
         ok('{"records":[{"state":5}]}'),
         ok('{"records":["blocked"]}'),
         -- Every record is checked before the answer: a bad one after a blocked record of this session still fails.

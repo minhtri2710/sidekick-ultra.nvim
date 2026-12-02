@@ -24,7 +24,7 @@
 # The binary is printed with its sha256 before the first exec and again at the end. SKU_REX_SHA256, when set, is the
 # expected hash: a mismatch refuses before any exec. A hash that changed during the run prints `EVIDENCE MIXED`.
 #
-# Needs: jq, nvim, and the rex CLI from the Rex Beta bundle (override with SKU_REX_BIN).
+# Needs: jq, nvim, and the rex CLI from the Rex app bundle (override with SKU_REX_BIN).
 # What it checks: the `split` and `focus` commands and flags, the shapes of `ls`,
 # `session.view`, `process`, `program_status` and the `split --json` reply, argv0 reporting for a re-exec'd stub,
 # whether a block started with a bare command name finds it on the server's PATH, and that `send` types text without
@@ -35,7 +35,7 @@ set -o pipefail
 ROOT=/tmp/sku-live-rex
 SOCK_PATH=$ROOT/rex.sock
 SOCK=unix://$SOCK_PATH
-REX=${SKU_REX_BIN:-/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex}
+REX=${SKU_REX_BIN:-/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex}
 PLUGIN=$(cd "$(dirname "$0")/../.." && pwd -P)
 
 say() { # print a command before it runs
@@ -230,7 +230,7 @@ CLAUDE_BLOCK=$(printf '%s' "$created" | jq -er '.initial_windows[0].block_ids[0]
 created=$(rexc window new -s "$AGENTS_SID" codex -c "$ROOT/work" --focus=false --json -- "$ROOT/bin/codex")
 CODEX_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
 
-# The driver runs inside a rex block, so TERM_PROGRAM, REX_SESSION and REX_BLOCK are set for `inside()` and `start`.
+# The driver runs inside a rex block, so TERM_PROGRAM and REX_BLOCK are set for `inside()` and `start`.
 cat >"$ROOT/driver.lua" <<EOF
 local ROOT, REX, SOCK, PLUGIN = [==[$ROOT]==], [==[$REX]==], [==[$SOCK]==], [==[$PLUGIN]==]
 EOF
@@ -323,7 +323,7 @@ local function main()
   exec.run = function(argv, opts)
     local res, run_err = run(argv, opts)
     if argv[5] == "split" then
-      hl5("plugin start", vim.env.REX_SESSION, res and res.stdout or "")
+      hl5("plugin start", argv[7], res and res.stdout or "") -- split -s SID
     end
     return res, run_err
   end
@@ -443,7 +443,7 @@ local function main()
   local codex = by_tool.codex
   for i = 1, codex and 2 or 0 do
     local out, code, err = raw(
-      "split", "-s", codex.session_id, "-b", codex.block_id, "--split=down", "-c", ROOT .. "/work",
+      "split", "-s", codex.session_id, "-b", codex.block_id, "--split=below", "-c", ROOT .. "/work",
       "--focus=false", "--json", "--", ROOT .. "/bin/codex"
     )
     log("EVIDENCE HL5: direct split %d: exit %d, stderr [%s]", i, code, err)
