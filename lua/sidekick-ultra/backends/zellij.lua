@@ -309,10 +309,10 @@ function M.start(tool, opts)
   local name = vim.trim(res.stdout)
   local number = name:match("^terminal_(%d+)$")
   if not number then
-    -- zellij prints the id only once it has made the pane. It makes none, silently and with exit 0, when the tab has no
-    -- room for the split, when floating panes are visible there, or when nvim's own pane is floating (zellij-server
-    -- tab/mod.rs). A slow server (it waits 1 s for the pane) can also print nothing for a pane it did create. The text
-    -- is true in every case.
+    -- zellij prints the id only once it has made the pane. It makes none, with exit 0 and no id, when the tab has no
+    -- room for the split (0.46.1 adds "No room for a new pane" on stderr), and with 0.45.1 also when floating panes are
+    -- visible there or nvim's own pane is floating (0.46.1 exits 2 for floating panes, a failure `run` reports). A slow
+    -- server (it waits 1 s for the pane) can also print nothing for a pane it did create. The text is true in every case.
     return nil,
       errors.new(
         "backend_error",
