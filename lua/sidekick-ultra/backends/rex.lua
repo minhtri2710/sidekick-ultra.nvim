@@ -5,6 +5,7 @@ local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
+local procname = require("sidekick-ultra.procname")
 
 ---@type sidekick_ultra.Backend
 local M = { name = "rex" }
@@ -120,8 +121,8 @@ local function block_ids(sid)
   return ids
 end
 
----The block's foreground process: `{pid, name?, argv0?, cwd?}`, or nil without one. Only pid, name and cwd are kept
----(argv0 is read for the tool match and never stored). Without one, the third value is the block's `last_exit`.
+---The block's foreground process: `{pid, name?, argv0?, script?, cwd?}`, or nil without one. Only pid, name and cwd are
+---kept (argv0 and script are read for the tool match and never stored). Without one, the third value is the block's `last_exit`.
 ---@param sid string
 ---@param bid string
 ---@return table? fg
@@ -142,17 +143,18 @@ local function foreground(sid, bid)
   if type(fg) ~= "table" or type(fg.pid) ~= "number" then
     return nil, errors.new("backend_error", "rex printed an unexpected process view")
   end
-  return { pid = fg.pid, name = fg.name, argv0 = fg.argv0, cwd = fg.cwd }
+  return { pid = fg.pid, name = fg.name, argv0 = fg.argv0, script = fg.script, cwd = fg.cwd }
 end
 
 ---The configured tool a foreground process runs. argv0 first, then name: Claude Code's `name` is its version (it is
 ---started through a symlink "claude" to an executable named by its version; the tool does not retitle itself) while its
 ---`argv0` is "claude". A node or python script tool runs as its interpreter until it sets its own title, so then the
----script it runs is tested (see proc).
+---script it runs is tested: rex reports it as `script` (null for `-e`/`-c` code), so no `ps` runs, which no Windows
+---host has.
 ---@param configured table<string, sidekick_ultra.Tool>
 ---@param fg table
 ---@return string? tool_name
----@return sidekick_ultra.Error? err a failing ps
+---@return sidekick_ultra.Error? err a failing `is_proc`
 local function tool_of(configured, fg)
   local words = {}
   if type(fg.argv0) == "string" then
@@ -161,7 +163,9 @@ local function tool_of(configured, fg)
   if type(fg.name) == "string" then
     table.insert(words, fg.name)
   end
-  return proc.tool_of(configured, fg.pid, words)
+  return proc.tool_of(configured, fg.pid, words, function()
+    return type(fg.script) == "string" and procname.script_name(fg.script) or ""
+  end)
 end
 
 ---Nil (not running here) when the pid is not visible to this nvim.
