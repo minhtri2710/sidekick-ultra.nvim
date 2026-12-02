@@ -29,7 +29,11 @@ jobs:
       - name: Suite
         shell: pwsh
         continue-on-error: true
-        run: scripts/test.ps1
+        run: |
+          $env:HOME = Join-Path ([IO.Path]::GetTempPath()) 'sku-home-probe'
+          New-Item -ItemType Directory -Force $env:HOME | Out-Null
+          nvim --clean --headless -c "lua io.stdout:write(vim.inspect({ temp = vim.env.TEMP, HOME = vim.env.HOME, tilde = vim.fn.expand('~'), mod = vim.fn.fnamemodify(vim.env.HOME .. '/project', ':~'), mod_bs = vim.fn.fnamemodify(vim.env.HOME .. '\\project', ':~') }) .. '\n')" -c q
+          scripts/test.ps1
       - name: Diagnose herdr and rex
         shell: pwsh
         run: tests/live/windows/diag.ps1
