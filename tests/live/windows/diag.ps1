@@ -37,7 +37,12 @@ function SaveCfg($extra) {
 
 # Stubs: claude as an npm-style .cmd shim (node.exe runs the script), codex as a native .exe (a copy of node.exe).
 Copy-Item "$Repo\tests\live\windows\stub.js" "$Bin\stub.js"
-Set-Content -Encoding ascii "$Bin\claude.cmd" "@node `"%~dp0stub.js`" claude %*"
+Copy-Item "$Repo\tests\live\windows\stub.js" "$Bin\claude.js"
+Set-Content -Encoding ascii "$Bin\claude.cmd" "@node `"%~dp0claude.js`" claude %*"
+# The real npm packages, under their own prefix (not on PATH): what herdr and rex report for them is recorded below.
+$Npm = "$R\npm"
+X npm install --global --prefix $Npm --no-audit --no-fund '@anthropic-ai/claude-code' '@openai/codex' | Out-Null
+X cmd /c type "$Npm\claude.cmd" | Out-Null
 Copy-Item (Get-Command node).Source "$Bin\codex.exe"
 $env:PATH = "$Bin;$env:PATH"
 # herdr and rex panes start from the account's registry environment, not the server's: put the stubs, nvim and herdr
@@ -72,6 +77,14 @@ if ($up) {
   X herdr pane read $B --source recent --lines 20 | Out-Null
   SaveCfg @{ herdr = @{ claude = $A; codex = $B } }
   Invoke-Nvim herdr-out
+  foreach ($tool in 'claude', 'codex') {
+    $p = ((X herdr pane split --pane $A --direction down --cwd $Work --no-focus) | ConvertFrom-Json).result.pane.pane_id
+    X herdr pane run $p "& '$Npm\$tool.cmd'" | Out-Null
+    Start-Sleep -Seconds 8
+    X herdr pane process-info --pane $p | Out-Null
+    X herdr pane get $p | Out-Null
+    X herdr pane close $p | Out-Null
+  }
   X herdr pane run $C "nvim --headless -u NONE -i NONE -l '$Diag' '$Cfg' herdr-in" | Out-Null
   WaitDone herdr-in 90
   X herdr pane read $C --source recent --lines 40 | Out-Null
@@ -93,6 +106,11 @@ if ($sid) {
   X rex --autostart=false window new -s $sid envdump -c $Work --focus=false --json '--' cmd /c "set > `"$Out\rex-block-env.txt`"" | Out-Null
   Start-Sleep -Seconds 3
   X rex --autostart=false api call -s $sid session.view | Out-Null
+  foreach ($tool in 'claude', 'codex') {
+    $w = X rex --autostart=false window new -s $sid "real-$tool" -c $Work --focus=false --json '--' "$Npm\$tool.cmd"
+    Start-Sleep -Seconds 8
+    X rex --autostart=false block call -s $sid -b (($w | ConvertFrom-Json).block_ids[0]) process | Out-Null
+  }
   foreach ($bid in @(($new | ConvertFrom-Json).initial_windows[0].block_ids[0], ($cx | ConvertFrom-Json).block_ids[0])) {
     X rex --autostart=false block call -s $sid -b $bid process | Out-Null
   }
