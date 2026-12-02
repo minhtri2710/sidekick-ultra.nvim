@@ -313,6 +313,14 @@ end
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 function M.start(tool, opts)
+  -- The env goes through /usr/bin/env, which Windows lacks; `rex split` has no env flag.
+  if next(opts.env) and vim.fn.has("win32") == 1 then
+    return nil,
+      errors.new(
+        "backend_error",
+        ("rex cannot pass a tool env on Windows: remove env from tool %s to start it"):format(tool.name)
+      )
+  end
   local anchor = vim.env.REX_BLOCK
   -- Read before the split, so a failure here leaves no block behind.
   local inspected, inspect_err = exec.json(command("block", "inspect", anchor, "--json"))
