@@ -26,6 +26,10 @@ jobs:
           Invoke-WebRequest "https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-windows-x86_64.zip" -OutFile "$t\herdr.zip"
           Expand-Archive "$t\herdr.zip" "$t\herdr"
           "$t\herdr" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Suite
+        shell: pwsh
+        continue-on-error: true
+        run: scripts/test.ps1
       - name: Diagnose herdr and rex
         shell: pwsh
         run: tests/live/windows/diag.ps1
