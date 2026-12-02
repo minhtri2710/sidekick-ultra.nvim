@@ -611,34 +611,32 @@ describe("rex backend", function()
       })
     end)
 
-    ---Make has("win32") answer `value` for the rest of the case.
-    ---@param value 0|1
+    ---Make exec take `value` as the platform for the rest of the case.
+    ---@param value boolean
     local function on_windows(value)
-      local orig_has = vim.fn.has
+      local windows = exec.WINDOWS
       MiniTest.finally(function()
-        vim.fn.has = orig_has
+        exec.WINDOWS = windows
       end)
-      vim.fn.has = function(feature)
-        return feature == "win32" and value or orig_has(feature)
-      end
+      exec.WINDOWS = value
     end
 
-    -- Windows has no /usr/bin/env (ENOENT on windows-latest, PR #57) and `rex split` no env flag.
+    -- `rex split` has no env flag, and Windows no /usr/bin/env.
     it("refuses a non-empty tool env on Windows before it reads or creates anything", function()
-      on_windows(1)
+      on_windows(true)
       opts.env = { SKU_A = "1" }
       rec = started({})
       local session, err = rex.start(claude, opts)
-      expect.equality(session, nil)
-      expect.equality({ err.id, err.msg, #rec.calls }, {
+      expect.equality({ session, err.id, err.msg:find("tool claude", 1, true) ~= nil, #rec.calls }, {
+        nil,
         "backend_error",
-        "rex cannot pass a tool env on Windows: remove env from tool claude to start it",
+        true,
         0,
       })
     end)
 
     it("puts a non-empty tool env in front of the command as /usr/bin/env K=V, keys sorted", function()
-      on_windows(0)
+      on_windows(false)
       opts.env = { SKU_B = "2", SKU_A = "1" }
       rec = started({
         [split_head .. " /usr/bin/env SKU_A=1 SKU_B=2 claude --resume"] = fixture("split"),

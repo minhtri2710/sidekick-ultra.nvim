@@ -42,12 +42,28 @@ describe("exec", function()
     expect.equality((exec.decode("")), false)
   end)
 
-  it("words variables as K=V with the keys sorted, and puts them in front of a command after /usr/bin/env", function()
-    local vars = { SKU_B = "2", SKU_A = "a=1" }
-    expect.equality(exec.env_pairs(vars), { "SKU_A=a=1", "SKU_B=2" })
-    expect.equality(exec.env_pairs({}), {})
-    expect.equality(exec.env_prefix(vars), { "/usr/bin/env", "SKU_A=a=1", "SKU_B=2" })
-    expect.equality(exec.env_prefix({}), {})
+  describe("env_prefix", function()
+    local windows = exec.WINDOWS
+    after_each(function()
+      exec.WINDOWS = windows
+    end)
+
+    it("words variables as K=V with the keys sorted, and puts them in front of a command after /usr/bin/env", function()
+      exec.WINDOWS = false
+      local vars = { SKU_B = "2", SKU_A = "a=1" }
+      expect.equality(exec.env_pairs(vars), { "SKU_A=a=1", "SKU_B=2" })
+      expect.equality(exec.env_pairs({}), {})
+      expect.equality(exec.env_prefix(vars, "mine"), { "/usr/bin/env", "SKU_A=a=1", "SKU_B=2" })
+      expect.equality(exec.env_prefix({}, "mine"), {})
+    end)
+
+    -- Windows has no /usr/bin/env (ENOENT on windows-latest, PR #57).
+    it("is a backend_error naming the tool for a non-empty env on Windows, and nothing for an empty one", function()
+      exec.WINDOWS = true
+      local words, err = exec.env_prefix({ SKU_A = "1" }, "mine")
+      expect.equality({ words, err.id, err.msg:find("tool mine", 1, true) ~= nil }, { nil, "backend_error", true })
+      expect.equality({ exec.env_prefix({}, "mine") }, { {} })
+    end)
   end)
 
   it("keeps no output: no module holds what a command or a process line printed", function()
