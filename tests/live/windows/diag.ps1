@@ -127,6 +127,12 @@ if ($sid) {
     }
   }
   $anchor = ($new | ConvertFrom-Json).initial_windows[0].block_ids[0]
+  # The same split run by cmd.exe inside a block (not by nvim): is the new block's PATH empty there too?
+  Set-Content -Encoding ascii "$R\split-in-block.cmd" "@rex --autostart=false split -s $sid -b %REX_BLOCK% --focus=false --json -- cmd /k echo PATH=%%PATH%% > `"$Out\split-in-block.json`""
+  X rex --autostart=false window new -s $sid splitter -c $Work --focus=false --json '--' "$R\split-in-block.cmd" | Out-Null
+  Start-Sleep -Seconds 5
+  $ib = try { (Get-Content -Raw "$Out\split-in-block.json" | ConvertFrom-Json).block_ids[0] } catch { $null }
+  if ($ib) { X rex --autostart=false capture -s $sid -b $ib --trim | Out-Null } else { Write-Host "split-in-block printed no block id" }
   foreach ($variant in @(@('--', 'claude'), @('--', 'claude.cmd'), @('--shell=none', '--', 'claude'), @('--', "$Npm\claude.cmd"))) {
     $sp = X rex --autostart=false split -s $sid -b $anchor --focus=false --json @variant
     Start-Sleep -Seconds 4

@@ -121,6 +121,26 @@ if phase == "rex-in" then
   step("nvim PATH has the stub dir", function()
     return { path = vim.env.PATH, claude = vim.fn.exepath("claude") }
   end)
+  step("nvim environ keys like PATH", function()
+    local keys = {}
+    for k, v in pairs(vim.fn.environ()) do
+      if k:lower() == "path" then
+        keys[k] = #v
+      end
+    end
+    return keys
+  end)
+  step("split from nvim with env = environ(): the new block's PATH", function()
+    local bin = select(2, backend.available())
+    local inspected =
+      vim.json.decode(run({ bin, "--autostart=false", "block", "inspect", vim.env.REX_BLOCK, "--json" }).stdout)
+    local argv = { bin, "--autostart=false", "split", "-s", inspected.session_id, "-b", vim.env.REX_BLOCK }
+    vim.list_extend(argv, { "--focus=false", "--json", "--", "cmd", "/k", "echo PATH=%PATH%" })
+    local res = vim.system(argv, { text = true, env = vim.fn.environ(), clear_env = true }):wait(20000)
+    local bid = vim.json.decode(res.stdout).block_ids[1]
+    vim.wait(3000)
+    return run({ bin, "--autostart=false", "capture", "-s", inspected.session_id, "-b", bid, "--trim" }).stdout
+  end)
   step("split from nvim: the new block's PATH", function()
     local bin = select(2, backend.available())
     local inspected =
