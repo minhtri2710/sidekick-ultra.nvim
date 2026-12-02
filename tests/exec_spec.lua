@@ -97,9 +97,10 @@ describe("exec", function()
   end)
 
   it("maps a timeout to backend_error when the child ignores SIGTERM and is killed with SIGKILL", function()
+    -- The child dies by a signal (SIGKILL, or SIGTERM before nvim's handler is in place), not by an exit code.
     local res, err = exec.run(child("block"), { timeout_ms = 100 })
     expect.equality(res, nil)
-    expect.equality(err.id, "backend_error")
+    expect.equality({ err.id, err.msg }, { "backend_error", NVIM .. " timed out after 100 ms" })
   end)
 
   -- A reaped child's pid may already belong to another process: vim.system's wait() sends SIGKILL to it when the output
