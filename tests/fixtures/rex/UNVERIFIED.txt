@@ -46,7 +46,9 @@ but saves none of these replies:
                            host_id,placement,window_id}, api{...}}. The api schema is trimmed to {}.
   process_none.json        a block whose command exited non-zero stays; `process` exits 0 with
                            {last_exit{exit_code,error}, home} and no foreground or child. A block whose command exited
-                           0 is removed, and `process` on it exits 3 with `block target "BLOCK" not found`.
+                           0 is removed, and `process` on it exits 3 with `block target "BLOCK" not found`. rex
+                           exits 3 for every target not found (an unknown or malformed block id, a missing session,
+                           session.view on it); an unreachable server gives 4, an unknown method 1.
   split.json               `rex split --json` -> {anchor_id, block_ids, split_ids, revision}; anchor_id is the block
                            split from. `--split` takes right, left, above or below.
   ls.json, view_*.json, process_*.json, status_empty.json

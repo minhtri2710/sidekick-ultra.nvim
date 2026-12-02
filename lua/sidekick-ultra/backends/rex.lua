@@ -205,7 +205,7 @@ end
 ---@param configured table<string, sidekick_ultra.Tool>
 function M.list(configured)
   local listing, err = exec.json(command("ls", "--json"))
-  if not listing then
+  if err then
     -- Exit 4 is "server unreachable": no server, no sessions.
     if err.code == 4 then
       return {}
@@ -301,16 +301,13 @@ local function started_session(tool, sid, bid)
     end
   end
   if not seen then
-    local code = last_exit and last_exit.exit_code
-    local why = last_exit and last_exit.error
+    -- rex's error says how it ended ("exit status 1", "signal: killed"); without one, its exit code.
+    local why = last_exit
+      and (type(last_exit.error) == "string" and last_exit.error or ("code %s"):format(tostring(last_exit.exit_code)))
     return nil,
       errors.new(
         "backend_error",
-        ("block %s has no foreground process: its command exited%s%s"):format(
-          bid,
-          type(code) == "number" and (" with code %d"):format(code) or "",
-          type(why) == "string" and (" (%s)"):format(why) or ""
-        )
+        ("block %s has no foreground process%s"):format(bid, why and (": its command exited (%s)"):format(why) or "")
       )
   end
   local what = type(seen.name) == "string" and seen.name
@@ -332,7 +329,7 @@ function M.start(tool, opts)
   local anchor = vim.env.REX_BLOCK
   -- Read before the split, so a failure here leaves no block behind.
   local inspected, inspect_err = exec.json(command("block", "inspect", anchor, "--json"))
-  if not inspected then
+  if inspect_err then
     return nil, inspect_err
   end
   local sid = type(inspected) == "table" and inspected.session_id
@@ -343,7 +340,7 @@ function M.start(tool, opts)
   vim.list_extend(args, exec.env_prefix(opts.env))
   vim.list_extend(args, tool.cmd)
   local created, err = exec.json(command(unpack(args)))
-  if not created then
+  if err then
     return nil, err
   end
   local ids = children(created, "block_ids")
@@ -367,7 +364,7 @@ end
 local function is_blocked(session)
   local data, err =
     exec.json(command("block", "call", "-s", session.session_id, "-b", session.block_id, "program_status"))
-  if not data then
+  if err then
     return nil, err
   end
   local unexpected = errors.new("backend_error", "rex printed an unexpected program status")

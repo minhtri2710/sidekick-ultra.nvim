@@ -309,8 +309,6 @@ describe("rex backend", function()
       end
     end)
 
-    -- Live on 0.1.0-preview.27: a block whose command exited 0 is removed, and `process` on it exits 3 ("block target
-    -- ... not found"). A block can go between session.view and its process call.
     -- rex exits 3 for a session that is not found too (probed on 0.1.0-preview.27): one can go between ls and its view.
     it("skips a session that is gone by its view", function()
       local r = routes()
@@ -330,6 +328,8 @@ describe("rex backend", function()
       )
     end)
 
+    -- Live on 0.1.0-preview.27: a block whose command exited 0 is removed, and `process` on it exits 3 ("block target
+    -- ... not found"). A block can go between session.view and its process call.
     it("skips a block that is gone by its process call", function()
       local r = routes()
       r["block call -s session:aaaa -b block:a2 process"] = {
@@ -360,6 +360,8 @@ describe("rex backend", function()
         { "block call -s session:aaaa -b block:a1 process", "false" },
         { "block call -s session:aaaa -b block:a1 process", "null" },
         { "api call -s session:aaaa session.view", "false" },
+        { "ls --json", "null" },
+        { "ls --json", "false" },
       }
       for _, case in ipairs(cases) do
         local r = routes()
@@ -658,14 +660,23 @@ describe("rex backend", function()
       expect.equality(session, nil)
       expect.equality({ err.id, err.msg }, {
         "backend_error",
-        "block block:new1 has no foreground process: its command exited with code 1 (exit status 1); "
-          .. "block block:new1 was left open",
+        "block block:new1 has no foreground process: its command exited (exit status 1); block block:new1 was left open",
       })
       rec.restore()
       rec = started({ [split_key] = fixture("split"), [new_process] = '{"last_exit":null,"home":"/tmp/sku-home"}' })
       session, err = rex.start(claude, opts)
       expect.equality(session, nil)
-      expect.equality(err.msg:find("its command exited; block block:new1 was left open", 1, true) ~= nil, true)
+      expect.equality(err.msg, "block block:new1 has no foreground process; block block:new1 was left open")
+      rec.restore()
+      rec = started({
+        [split_key] = fixture("split"),
+        [new_process] = '{"last_exit":{"exit_code":-1},"home":"/tmp/sku-home"}',
+      })
+      session, err = rex.start(claude, opts)
+      expect.equality(
+        err.msg,
+        "block block:new1 has no foreground process: its command exited (code -1); block block:new1 was left open"
+      )
     end)
 
     -- Live on 0.1.0-preview.27: a block whose command exited 0 is removed; `process` on it exits 3.
@@ -738,7 +749,7 @@ describe("rex backend", function()
     end)
 
     it("maps an inspect without a session id to backend_error and splits nothing", function()
-      for _, reply in ipairs({ '{"block":{"block_id":"block:a1"}}', "7" }) do
+      for _, reply in ipairs({ '{"block":{"block_id":"block:a1"}}', "7", "null", "false" }) do
         rec = record({ [inspect_key] = reply })
         local session, err = rex.start(claude, opts)
         expect.equality(session, nil)
@@ -752,10 +763,13 @@ describe("rex backend", function()
     end)
 
     it("maps a split response without a block id to backend_error", function()
-      rec = started({ [split_key] = '{"block_ids":[]}' })
-      local session, err = rex.start(claude, opts)
-      expect.equality(session, nil)
-      expect.equality(err.id, "backend_error")
+      for _, reply in ipairs({ '{"block_ids":[]}', "null", "false" }) do
+        rec = started({ [split_key] = reply })
+        local session, err = rex.start(claude, opts)
+        expect.equality({ reply, session, err and err.id }, { reply, nil, "backend_error" })
+        rec.restore()
+      end
+      rec = nil
     end)
   end)
 
@@ -816,6 +830,8 @@ describe("rex backend", function()
         ok(""),
         ok('"blocked"'),
         ok(fixture("status_bad")),
+        ok("null"),
+        ok("false"),
         ok('{"records":[{"state":5}]}'),
         ok('{"records":["blocked"]}'),
         -- Every record is checked before the answer: a bad one after a blocked record of this session still fails.
