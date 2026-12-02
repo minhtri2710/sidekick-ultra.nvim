@@ -118,6 +118,24 @@ if ($sid) {
   Invoke-Nvim rex-out
   X rex --autostart=false new sku-nvim -c $Work --json '--' nvim --headless -u NONE -i NONE -l $Diag $Cfg rex-in | Out-Null
   WaitDone rex-in 90
+  # Why a started block exits: every block of the nvim session, and three direct splits of the claude stub's block.
+  foreach ($line in (X rex --autostart=false ls --json | ConvertFrom-Json).sessions) {
+    $view = X rex --autostart=false api call -s $line.session_id session.view | ConvertFrom-Json
+    foreach ($b in $view.windows.layers.blocks) {
+      X rex --autostart=false block call -s $line.session_id -b $b.block_id process | Out-Null
+      X rex --autostart=false capture -s $line.session_id -b $b.block_id --trim | Out-Null
+    }
+  }
+  $anchor = ($new | ConvertFrom-Json).initial_windows[0].block_ids[0]
+  foreach ($variant in @(@('--', 'claude'), @('--', 'claude.cmd'), @('--shell=none', '--', 'claude'), @('--', "$Npm\claude.cmd"))) {
+    $sp = X rex --autostart=false split -s $sid -b $anchor --focus=false --json @variant
+    Start-Sleep -Seconds 4
+    $nb = try { ($sp | ConvertFrom-Json).block_ids[0] } catch { $null }
+    if ($nb) {
+      X rex --autostart=false block call -s $sid -b $nb process | Out-Null
+      X rex --autostart=false capture -s $sid -b $nb --trim | Out-Null
+    }
+  }
 }
 X rex --autostart=false api call server.stop | Out-Null
 
