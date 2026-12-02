@@ -337,7 +337,7 @@ describe("rex backend", function()
   -- A tool installed as a node or python script runs as its interpreter until it sets its own title: `pi` is a sh
   -- launcher that execs a `#!/usr/bin/env node` script, so for a while rex reports the foreground as node. The shape
   -- follows process_codex.json, a live reading of a node script whose title was set: argv0 "node", name the title.
-  -- Before the title is set the name is a guess (name "node"), not a rex reading (UNVERIFIED.txt).
+  -- Before the title is set rex reports name "node" and the script (seen live, UNVERIFIED.txt).
   describe("list for a script tool", function()
     local A2 = "block call -s session:aaaa -b block:a2 process"
 
@@ -425,6 +425,18 @@ describe("rex backend", function()
           return call.argv
         end, ps),
         WINDOWS and {} or { { "ps", "-ww", "-o", "args=", "-p", tostring((fake.self_proc())) } }
+      )
+    end)
+
+    it("reads the module of python -m from a ps line that holds SECRET, keeping no other word", function()
+      local line = "python3 -m aider --api-key " .. SECRET
+      expect.equality(listed({ name = "Python", argv0 = "python3" }, line), WINDOWS and {} or { "aider" })
+    end)
+
+    it("reads the command line with ps when rex reports an empty script", function()
+      expect.equality(
+        listed({ name = "node", argv0 = "node", script = "" }, "node /x/bin/pi"),
+        WINDOWS and {} or { "pi" }
       )
     end)
 

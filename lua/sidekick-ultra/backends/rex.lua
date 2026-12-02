@@ -153,7 +153,7 @@ end
 ---@param configured table<string, sidekick_ultra.Tool>
 ---@param fg table
 ---@return string? tool_name
----@return sidekick_ultra.Error? err a failing `is_proc`
+---@return sidekick_ultra.Error? err a failing ps or `is_proc`
 local function tool_of(configured, fg)
   local words = {}
   if type(fg.argv0) == "string" then
@@ -162,7 +162,7 @@ local function tool_of(configured, fg)
   if type(fg.name) == "string" then
     table.insert(words, fg.name)
   end
-  return proc.tool_of(configured, fg.pid, words, type(fg.script) == "string" and fg.script or nil)
+  return proc.tool_of(configured, fg.pid, words, type(fg.script) == "string" and fg.script ~= "" and fg.script or nil)
 end
 
 ---Nil (not running here) when the pid is not visible to this nvim.

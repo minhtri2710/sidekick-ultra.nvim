@@ -8,7 +8,6 @@ local procname = require("sidekick-ultra.procname")
 
 local M = {}
 
--- Read once: matching may run where vim.fn cannot.
 local WINDOWS = vim.fn.has("win32") == 1
 
 ---What a tool's `is_proc` is asked about; built only in `matches`.
