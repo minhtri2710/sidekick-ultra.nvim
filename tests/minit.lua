@@ -31,12 +31,16 @@ MiniTest.setup({
 })
 MiniTest.run()
 
--- Exit status: 1 when a case failed, 3 when a stub binary was reached (the stubs leave a marker in HOME), else 0.
--- If the run does not finish within the wait, that is a failure too.
+-- Exit status: 1 when a case failed or no case was collected, 3 when a stub binary was reached (the stubs leave a
+-- marker in HOME), else 0. If the run does not finish within the wait, that is a failure too.
 local finished = vim.wait(290000, function()
   return not MiniTest.is_executing()
 end, 50)
 local failed = not finished
+if #(MiniTest.current.all_cases or {}) == 0 then
+  vim.uv.fs_write(2, "minit: the run collected no case\n")
+  failed = true
+end
 for _, case in ipairs(MiniTest.current.all_cases or {}) do
   failed = failed or (case.exec ~= nil and #case.exec.fails > 0)
 end
