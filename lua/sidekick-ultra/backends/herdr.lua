@@ -1,7 +1,8 @@
 ---The herdr backend: sessions are herdr panes whose detected agent kind is a configured tool. nvim talks to the
 ---server it runs under (`HERDR_SOCKET_PATH` is inherited); no command passes `--session`, `--remote` or `--machine`.
----Only pids, names, ids, cwds, states and a foreground process's argv0 are read from herdr's answers; argv beyond argv0,
----cmdline and environment never are.
+---Only pids, names, ids, cwds, states and a foreground process's argv0 are read from herdr's answers, plus, for a
+---`cmd.exe /c <file>.cmd` front (an npm shim on Windows), that file's name; other argv words, cmdline and environment
+---never are.
 local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
@@ -231,6 +232,24 @@ local function start_agent(argv)
   return agent, err
 end
 
+---The tool name a Windows command shim stands for: `name` of argv `{cmd.exe, /c, <dir>\name.cmd|.bat, ...}`. herdr
+---shows an npm-installed tool (claude.cmd, codex.cmd) as that cmd.exe, whose /c ends with the shim. Words after the
+---file are never read. `/k` is not taken: cmd stays at its prompt once the shim ends, and text sent then is run.
+---@param process table a foreground entry
+---@return string? name
+local function cmd_shim(process)
+  local argv = process.argv
+  if type(argv) ~= "table" or type(argv[2]) ~= "string" or type(argv[3]) ~= "string" then
+    return nil
+  end
+  local program = type(process.argv0) == "string" and process.argv0:match("[^/\\]+$")
+  if not program or program:lower() ~= "cmd.exe" or argv[2]:lower() ~= "/c" then
+    return nil
+  end
+  local stem, ext = (argv[3]:match("[^/\\]+$") or ""):lower():match("^(.+)%.(%a+)$")
+  return (ext == "cmd" or ext == "bat") and stem or nil
+end
+
 ---Whether `tool` is the program in front of the pane. The recorded pid cannot say: for a pane `start` made it is the
 ---shell, which outlives the tool, and text sent to the shell is run by it. So the answer is read fresh: the foreground
 ---process must be visible to nvim, must not be the pane's shell, and must run `tool` (argv0 first, as on rex: a Claude
@@ -261,7 +280,8 @@ local function tool_in_front(pane_id, tool)
     return false, front .. " (the pane's shell)"
   end
   local words = {}
-  for _, word in ipairs({ type(process.argv0) == "string" and vim.fs.basename(process.argv0), process.name }) do
+  local argv0 = type(process.argv0) == "string" and vim.fs.basename(process.argv0)
+  for _, word in ipairs({ argv0, process.name, cmd_shim(process) }) do
     if type(word) == "string" then
       table.insert(words, word)
     end
