@@ -23,7 +23,7 @@ if [ "$(git -C "$deps" rev-parse HEAD)" != "$MINI_TEST_SHA" ]; then
   exit 1
 fi
 
-tmp=$(mktemp -d /tmp/sku-test-XXXXXX)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/sku-test-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 # perl's alarm survives exec, so it bounds nvim at 300 s (macOS has no timeout(1)).
