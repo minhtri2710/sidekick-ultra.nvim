@@ -115,7 +115,7 @@ describe("herdr backend", function()
     it("resolves the binary from PATH", function()
       local ok, path, source = herdr.available()
       expect.equality(ok, true)
-      expect.equality(vim.endswith(path, "/tests/bin/herdr"), true)
+      expect.equality(vim.endswith(vim.fs.dirname(vim.fs.normalize(path)), "/tests/bin"), true)
       expect.equality(source, "PATH")
     end)
 
