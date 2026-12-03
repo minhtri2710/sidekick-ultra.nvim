@@ -425,7 +425,7 @@ describe("rex backend", function()
     end
 
     -- rex reports the script an interpreter runs as `script` (none for `-m`, and taken to be none for `-e`/`-c` code,
-    -- which was not seen live); then no ps runs.
+    -- which was not seen live); when it reports one, no ps runs.
     it("finds a node tool by the script rex reports, without ps, and records the interpreter's process", function()
       rec = record(node_routes({ name = "node", argv0 = "node", script = "/x/bin/pi" }))
       local pid, name = fake.self_proc()

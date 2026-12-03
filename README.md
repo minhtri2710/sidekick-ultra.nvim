@@ -47,7 +47,7 @@ or call `require("sidekick-ultra").setup({})` yourself. `setup()` validates the 
   tools = {
     claude = { env = { FOO = "bar" } },
     aider = false,
-    mytool = { cmd = { "mytool", "--flag" }, is_proc = "^mytool$", location = "plain" },
+    mytool = { cmd = { "mytool", "--flag" }, location = "plain" },
   },
   -- Merged over the built-in prompts; `false` removes one. A prompt is a string,
   -- `{ msg = string }`, or a function of the context snapshot returning a string.
