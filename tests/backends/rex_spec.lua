@@ -13,7 +13,6 @@ local expect = MiniTest.expect
 
 local SID = "session:aaaa"
 local SECRET = helper.SECRET
-local WINDOWS = vim.fn.has("win32") == 1
 local ok = helper.ok
 local fixture = helper.fixtures("rex", ".json")
 -- Where the Rex app keeps its CLI; `available()` tries it when `rex` is neither configured nor on PATH.
@@ -377,12 +376,18 @@ describe("rex backend", function()
   -- Before the title is set rex reports name "node" and the script (seen live, UNVERIFIED.txt).
   describe("list for a script tool", function()
     local A2 = "block call -s session:aaaa -b block:a2 process"
+    local windows
 
     before_each(function()
+      -- ps is stubbed, so these rows run on every platform; a row sets exec.WINDOWS to take Windows's path.
+      windows, exec.WINDOWS = exec.WINDOWS, false
       fake.reset(
         { aider = { cmd = fake.INSTALLED }, claude = { cmd = fake.INSTALLED }, pi = { cmd = fake.INSTALLED } },
         { rex = { enabled = false, bin = bin } }
       )
+    end)
+    after_each(function()
+      exec.WINDOWS = windows
     end)
 
     ---Routes where block a2's foreground is `fg` (pid this nvim) and `ps` answers `ps_route`; without one a ps call
@@ -453,35 +458,39 @@ describe("rex backend", function()
     -- script. Where ps exists the module is read from its command line; Windows has none, so it is not found there.
     it("reads the module of python -m with one ps call where rex reports no script, and not on Windows", function()
       local py = "/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
-      expect.equality(listed({ name = "Python", argv0 = py }, py .. " -m aider"), WINDOWS and {} or { "aider" })
-      local ps = vim.tbl_filter(function(call)
-        return call.argv[1] == "ps"
-      end, rec.calls)
+      local function ps_argvs()
+        return vim.tbl_map(
+          function(call)
+            return call.argv
+          end,
+          vim.tbl_filter(function(call)
+            return call.argv[1] == "ps"
+          end, rec.calls)
+        )
+      end
+      exec.WINDOWS = true
+      expect.equality({ listed({ name = "Python", argv0 = py }, py .. " -m aider"), ps_argvs() }, { {}, {} })
+      exec.WINDOWS = false
       expect.equality(
-        vim.tbl_map(function(call)
-          return call.argv
-        end, ps),
-        WINDOWS and {} or { { "ps", "-ww", "-o", "args=", "-p", tostring((fake.self_proc())) } }
+        { listed({ name = "Python", argv0 = py }, py .. " -m aider"), ps_argvs() },
+        { { "aider" }, { { "ps", "-ww", "-o", "args=", "-p", tostring((fake.self_proc())) } } }
       )
     end)
 
     it("reads the module of python -m from a ps line that holds SECRET, keeping no other word", function()
       local line = "python3 -m aider --api-key " .. SECRET
-      expect.equality(listed({ name = "Python", argv0 = "python3" }, line), WINDOWS and {} or { "aider" })
+      expect.equality(listed({ name = "Python", argv0 = "python3" }, line), { "aider" })
     end)
 
     it("reads the command line with ps when rex reports an empty script", function()
-      expect.equality(
-        listed({ name = "node", argv0 = "node", script = "" }, "node /x/bin/pi"),
-        WINDOWS and {} or { "pi" }
-      )
+      expect.equality(listed({ name = "node", argv0 = "node", script = "" }, "node /x/bin/pi"), { "pi" })
     end)
 
     it("keeps no part of the script path but its name", function()
       expect.equality(listed({ name = "node", argv0 = "node", script = "/x/" .. SECRET .. "/pi" }), { "pi" })
     end)
 
-    it("maps a failing ps to backend_error without its stdout, where ps runs", function()
+    it("maps a failing ps to backend_error without its stdout", function()
       fake.self_proc()
       rec = record(node_routes({ name = "node", argv0 = "node" }, {
         code = 3,
@@ -489,10 +498,6 @@ describe("rex backend", function()
         stderr = "ps: boom\nsecond\n",
       }))
       local list, err = rex.list(tools.all())
-      if WINDOWS then
-        expect.equality({ list, err }, { {}, nil })
-        return
-      end
       expect.equality(list, nil)
       expect.equality({ err.id, err.code }, { "backend_error", 3 })
       expect.equality(err.msg:find("ps: boom", 1, true) ~= nil, true)

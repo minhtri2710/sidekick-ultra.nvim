@@ -8,8 +8,6 @@ local procname = require("sidekick-ultra.procname")
 
 local M = {}
 
-local WINDOWS = vim.fn.has("win32") == 1
-
 ---What a tool's `is_proc` is asked about; built only in `matches`.
 ---@class sidekick_ultra.ProcInfo
 ---@field pid? integer the process id; absent when the backend sees no pid
@@ -152,7 +150,7 @@ function M.tool_of(configured, pid, words, script)
   local name_of_script, script_err
   if script then
     name_of_script = procname.script_name(script) or ""
-  elseif WINDOWS then
+  elseif exec.WINDOWS then
     return nil
   else
     name_of_script, script_err = script_of(pid)

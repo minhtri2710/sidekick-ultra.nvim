@@ -1,3 +1,4 @@
+local exec = require("sidekick-ultra.exec")
 local expect = MiniTest.expect
 local tools = require("sidekick-ultra.tools")
 
@@ -74,16 +75,25 @@ describe("tools", function()
 
     -- On Windows an executable extension names the same program; elsewhere it is part of the name.
     it("drops an executable extension, in any case, on either side, on Windows only", function()
-      local windows = vim.fn.has("win32") == 1
-      expect.equality(matches("claude", "claude.exe"), windows)
-      expect.equality(matches("claude", "claude.CMD"), windows)
-      expect.equality(matches("claude", "claude.bat"), windows)
-      expect.equality(matches("claude", "claude-helper.cmd"), false)
-      expect.equality(matches("claude", "claude.exe.exe"), false)
-      tools.setup({ review = { cmd = { "review.cmd" } } })
-      expect.equality(matches("review", "review.cmd"), true)
-      expect.equality(matches("review", "review.exe"), windows)
-      expect.equality(matches("review", "review"), windows)
+      local windows = exec.WINDOWS
+      MiniTest.finally(function()
+        exec.WINDOWS = windows
+      end)
+      for _, on in ipairs({ true, false }) do
+        exec.WINDOWS = on
+        tools.setup({ review = { cmd = { "review.cmd" } } })
+        expect.equality({
+          on,
+          matches("claude", "claude.exe"),
+          matches("claude", "claude.CMD"),
+          matches("claude", "claude.bat"),
+          matches("claude", "claude-helper.cmd"),
+          matches("claude", "claude.exe.exe"),
+          matches("review", "review.cmd"),
+          matches("review", "review.exe"),
+          matches("review", "review"),
+        }, { on, on, on, on, false, false, true, on, on })
+      end
     end)
 
     it("takes a name with punctuation literally", function()
