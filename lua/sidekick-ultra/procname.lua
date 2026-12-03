@@ -233,7 +233,13 @@ function M.script(argv)
     return nil
   end
   local rest = vim.list_slice(argv, 2)
-  return (kind == "node" and node_script(rest) or python_script(rest)) or ""
+  local script
+  if kind == "node" then
+    script = node_script(rest)
+  else
+    script = python_script(rest)
+  end
+  return script or ""
 end
 
 ---What a command line runs: the script name when its first word is an interpreter ("" when it runs no script: an
