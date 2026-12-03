@@ -1,6 +1,7 @@
 -- The fixtures in tests/fixtures/zellij follow the shapes the D8 probe printed from zellij 0.45.1. What is still
 -- unverified is listed in UNVERIFIED.txt there.
 local errors = require("sidekick-ultra.errors")
+local exec = require("sidekick-ultra.exec")
 local fake = require("tests.helpers.fake")
 local helper = require("tests.helpers.backend")
 local notify = require("tests.helpers.notify")
@@ -81,7 +82,7 @@ local function write_chars(session, pane, text)
 end
 
 describe("zellij backend", function()
-  local rec, dir, bin, orig_hrtime, orig_wait, waits
+  local rec, dir, bin, orig_hrtime, orig_wait, waits, windows
   -- The fake clock `start` reads through `vim.uv.hrtime` (milliseconds): it moves only through `vim.wait`, and a route
   -- may move it too.
   local clock
@@ -109,6 +110,8 @@ describe("zellij backend", function()
   before_each(function()
     -- `start` reads the clock and waits between polls; the specs drive a fake clock and take no wait.
     orig_hrtime, orig_wait, waits, clock = vim.uv.hrtime, vim.wait, {}, 0
+    -- zellij runs on Linux and macOS: its start passes an env through /usr/bin/env.
+    windows, exec.WINDOWS = exec.WINDOWS, false
     vim.uv.hrtime = function()
       return clock * 1e6
     end
@@ -130,7 +133,7 @@ describe("zellij backend", function()
   end)
 
   after_each(function()
-    vim.uv.hrtime, vim.wait = orig_hrtime, orig_wait
+    vim.uv.hrtime, vim.wait, exec.WINDOWS = orig_hrtime, orig_wait, windows
     for _, var in ipairs(VARS) do
       vim.env[var] = env[var]
     end
@@ -640,6 +643,13 @@ describe("zellij backend", function()
       local session = start({ B = "two", A = "1" })
       expect.equality(session.pane, "terminal_6")
       expect.equality(vim.list_slice(rec.calls[1].argv, 13), { "--", "/usr/bin/env", "A=1", "B=two", "/bin/sh" })
+    end)
+
+    it("refuses a non-empty tool env on Windows and runs nothing", function()
+      exec.WINDOWS = true
+      rec = record(routes(" /usr/bin/env A=1 /bin/sh"))
+      local session, err = start({ A = "1" })
+      expect.equality({ session, err.id, #rec.calls }, { nil, "backend_error", 0 })
     end)
 
     ---A started-pane listing whose pane 6 runs `command`.

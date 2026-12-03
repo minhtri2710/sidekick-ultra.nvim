@@ -166,14 +166,26 @@ function M.env_pairs(vars)
   end, keys)
 end
 
+---Whether nvim runs on Windows, read once. Specs set it to reach the other platform's path.
+M.WINDOWS = vim.fn.has("win32") == 1
+
 ---The words that put `vars` in front of a command: `/usr/bin/env K=V ...`, nothing when `vars` is empty. For a CLI that
----has no environment flag.
+---has no environment flag. Windows has no /usr/bin/env, so there a non-empty `vars` is a `backend_error`.
 ---@param vars table<string, string>
----@return string[]
-function M.env_prefix(vars)
+---@param tool string the name of the tool the env belongs to, for the error
+---@return string[]? words
+---@return sidekick_ultra.Error? err
+function M.env_prefix(vars, tool)
   local words = M.env_pairs(vars)
   if #words == 0 then
     return {}
+  end
+  if M.WINDOWS then
+    return nil,
+      errors.new(
+        "backend_error",
+        ("Windows has no /usr/bin/env to pass the env of tool %s: set env = {} for it to start it"):format(tool)
+      )
   end
   return vim.list_extend({ "/usr/bin/env" }, words)
 end
