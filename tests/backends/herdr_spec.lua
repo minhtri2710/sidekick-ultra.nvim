@@ -641,20 +641,24 @@ describe("herdr backend", function()
       end)
     end
 
-    ---Run `fn` while this nvim (the cmd.exe of `cmd_front`) has a live child, as cmd /c has while the tool runs.
-    local function with_child(fn)
-      local child = vim.system({ vim.v.progpath, "--clean", "--headless", "+sleep 10", "+qa!" })
-      MiniTest.finally(function()
-        child:kill("sigkill")
-        child:wait()
-      end)
-      expect.equality(
-        vim.wait(2000, function()
-          return #vim.api.nvim_get_proc_children(SELF_PID) > 0
-        end),
-        true
-      )
-      fn()
+    ---Run `fn` while this nvim (the cmd.exe of `cmd_front`) has one live child named `name`, as cmd /c has while the
+    ---tool runs. Both reads are stubbed: a real child here would be named after the test runner, not what a shim runs.
+    ---@param name string
+    ---@param fn fun()
+    local function with_child(name, fn)
+      local children, get_proc = vim.api.nvim_get_proc_children, vim.api.nvim_get_proc
+      local child = SELF_PID + 1
+      vim.api.nvim_get_proc_children = function(pid)
+        return pid == SELF_PID and { child } or children(pid)
+      end
+      vim.api.nvim_get_proc = function(pid)
+        return pid == child and { name = name, pid = child, ppid = SELF_PID } or get_proc(pid)
+      end
+      local ok, err = pcall(fn)
+      vim.api.nvim_get_proc_children, vim.api.nvim_get_proc = children, get_proc
+      if not ok then
+        error(err, 0)
+      end
     end
 
     ---@param argv string[]
@@ -669,7 +673,7 @@ describe("herdr backend", function()
     -- Seen on windows-latest (PR #57): `npm i -g` installs claude.cmd, and herdr's foreground is `cmd.exe /c <shim>`,
     -- the shim word unquoted. The tool's own arguments follow it in the same word.
     it("sends when the front is cmd.exe /c running the tool's .cmd shim, with a live child", function()
-      with_child(function()
+      with_child("node.exe", function()
         for _, argv in ipairs({
           { [[C:\Windows\system32\cmd.exe]], "/c", [[D:\npm\claude.cmd]] },
           { "cmd.exe", "/C", [[D:\npm\Claude.CMD]], "ARGV_MARKER" },
@@ -684,7 +688,7 @@ describe("herdr backend", function()
     end)
 
     it("refuses cmd.exe in front unless it is /c with a .cmd file named after the tool", function()
-      with_child(function()
+      with_child("node.exe", function()
         for _, argv in ipairs({
           { "cmd.exe" },
           { "cmd.exe", "/k", [[D:\npm\claude.cmd]] },
@@ -707,6 +711,24 @@ describe("herdr backend", function()
           refused(argv)
         end
       end)
+    end)
+
+    -- Windows keeps a dead parent's pid in its children's records and reuses pids, so a stray can look like cmd's child.
+    it("takes cmd.exe /c with the tool's shim only while its child is node.exe or the tool", function()
+      local argv = { "cmd.exe", "/c", [[D:\npm\claude.cmd]] }
+      for _, row in ipairs({
+        { "node.exe", true },
+        { "NODE.EXE", true },
+        { "claude.exe", true },
+        { "nvim.exe", false },
+        { "codex.exe", false },
+        { "node", false },
+      }) do
+        with_child(row[1], function()
+          install(routes({ ["pane process-info"] = cmd_front(argv) }))
+          expect.equality({ row[1], send(pane_session(), "x") ~= nil }, row)
+        end)
+      end
     end)
 
     it("refuses, and does not raise, when the children of cmd.exe cannot be read", function()
