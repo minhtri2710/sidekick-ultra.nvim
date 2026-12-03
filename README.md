@@ -42,7 +42,8 @@ or call `require("sidekick-ultra").setup({})` yourself. `setup()` validates the 
     socket = nil, -- non-empty path; adds -S <socket> to every tmux call
   },
   zellij = { enabled = true },
-  -- Merged per tool over the built-ins; `false` removes a tool; a new name adds one (`cmd` required).
+  -- Merged per tool over the built-ins, field by field (`env` replaces the built-in's); `false` removes a tool; a new
+  -- name adds one (`cmd` required).
   tools = {
     claude = { env = { FOO = "bar" } },
     aider = false,
@@ -63,7 +64,7 @@ or call `require("sidekick-ultra").setup({})` yourself. `setup()` validates the 
 }
 ```
 
-Tool fields: `cmd` (non-empty list), `env`, `url`, `is_proc` (Vim regex or a function of `{ pid, cmd }`, where `cmd` is one program name and `pid` is absent on zellij; the default matches the basename of `cmd[1]` as the whole program name (`claude` matches `claude`, not `claude-helper`; on Windows also `claude.exe` or `claude.cmd`), and a built-in keeps its own program name when you change its `cmd`), `mux_focus` (send a focus-in event before input), `location` (`plain`, `claude` or `escaped`: how file locations are written in sent text).
+Tool fields: `cmd` (non-empty list), `env` (replaces the built-in's whole: opencode's sets `OPENCODE_THEME = "system"`, and `env = {}` clears it), `url`, `is_proc` (Vim regex or a function of `{ pid, cmd }`, where `cmd` is one program name and `pid` is absent on zellij; the default matches the basename of `cmd[1]` as the whole program name (`claude` matches `claude`, not `claude-helper`; on Windows also `claude.exe` or `claude.cmd`), and a built-in keeps its own program name when you change its `cmd`), `mux_focus` (send a focus-in event before input), `location` (`plain`, `claude` or `escaped`: how file locations are written in sent text).
 
 Built-in tools: aider, amazon_q, claude, codex, copilot, crush, cursor, gemini, grok, opencode, pi, qwen.
 
@@ -93,7 +94,7 @@ What they do not have is an agent status. herdr and rex tell the plugin when an 
 - A session id is `zellij:<session>:terminal_<N>`.
 - With no process id there is no pid check (the one herdr, rex and tmux do through Neovim's proc fallback, which on Unix runs `ps`): whether an attached zellij session still runs takes one `list-panes` call (see Statusline for when it runs).
 - zellij exits 0 when `write-chars` is sent to a pane that does not exist, and drops the text. So `send` first checks the pane, and a pane that is gone or has exited is refused before anything is written.
-- Start opens a pane to the right of Neovim's pane in Neovim's own session, without focus. zellij has no environment flag for it, so a tool `env` is passed as `/usr/bin/env K=V command`. `focus` focuses the pane by id.
+- Start opens a pane to the right of Neovim's pane in Neovim's own session, without focus. zellij has no environment flag for it, so a tool `env` is passed as `/usr/bin/env K=V command`, and on Windows, which has no `/usr/bin/env`, a tool with an `env` is refused (`backend_error`, nothing started). `focus` focuses the pane by id.
 - Start returns once the new pane's program name is the tool, waiting up to 2 s while Neovim keeps running. If the name never shows, start fails and the new pane is left open.
 - Focus is verified within one tab only. Focusing a pane in another tab is unverified.
 
@@ -181,7 +182,7 @@ One entry per attached session, with `state` set when the backend reports one. T
 - On herdr and rex, `send` re-reads the session state first and refuses (`session_blocked`) when the agent is blocked on a prompt, and refuses (`status_unreadable`) when the state cannot be read. tmux and zellij have no agent status and no such guard.
 - On herdr, `send` also reads the pane's foreground process and refuses (`backend_error`, nothing sent) unless the session's tool is in front: with no foreground entry, the pane's shell, a program not visible to Neovim, another program, or a failed read, it sends nothing. On Windows an npm-installed tool runs as `cmd.exe /c <dir>\<tool>.cmd`; that counts as the tool only while that cmd.exe has a live child process (after Ctrl+C it waits at "Terminate batch job (Y/N)?" with none), only with `/c` as its first switch, and only when the `.cmd` file is the first word after it (quoted if its path holds a space). The child is read just before the text is pasted; a tool that exits in between still gets the text, which then reaches the shell. A pane that `start` made records its shell, which outlives the tool, so text sent then would be run by the shell.
 - Starting a tool is allowed only when Neovim runs inside that multiplexer (`not_in_mux` otherwise). If it runs inside several, `TERM_PROGRAM` decides: the backend whose name it equals is used, and anything else is `not_in_mux`. herdr, rex and tmux set `TERM_PROGRAM` to their own name; zellij does not, so inside zellij nested in another multiplexer the outer one is chosen if `TERM_PROGRAM` names it, and otherwise start is refused.
-- A tool's `env` values are passed on the command line of the start command (`-e K=V` on tmux, `--env K=V` on herdr's `pane split`, `/usr/bin/env K=V command` on zellij and rex), so local `ps` shows them. Do not put secrets there.
+- A tool's `env` values are passed on the command line of the start command (`-e K=V` on tmux, `--env K=V` on herdr's `pane split`, `/usr/bin/env K=V command` on zellij and rex), so local `ps` shows them. On Windows there is no `/usr/bin/env`, so zellij and rex refuse to start a tool whose `env` is not empty (`backend_error`, nothing started); set `env = {}` for it, which for opencode drops its `OPENCODE_THEME`. Do not put secrets there.
 - Notifications carry a stable error id: `not_in_mux`, `session_blocked`, `status_unreadable`, `not_installed`, `no_match`, `nothing_to_send`, `unknown_context`, `unknown_prompt`, `render_failed`, `backend_error`, `duplicate_session`, `invalid_command`, `incomplete_command`, `invalid_args`.
 
 ## Health

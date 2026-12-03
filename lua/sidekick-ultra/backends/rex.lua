@@ -327,6 +327,10 @@ end
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 function M.start(tool, opts)
+  local prefix, env_err = exec.env_prefix(opts.env, tool.name)
+  if not prefix then
+    return nil, env_err
+  end
   local anchor = vim.env.REX_BLOCK
   -- Read before the split, so a failure here leaves no block behind.
   local inspected, inspect_err = exec.json(command("block", "inspect", anchor, "--json"))
@@ -338,7 +342,7 @@ function M.start(tool, opts)
     return nil, errors.new("backend_error", ("rex printed no session for block %s"):format(anchor))
   end
   local args = { "split", "-s", sid, "-b", anchor, "--split=right", "-c", opts.cwd, "--focus=false", "--json", "--" }
-  vim.list_extend(args, exec.env_prefix(opts.env))
+  vim.list_extend(args, prefix)
   vim.list_extend(args, tool.cmd)
   local created, err = exec.json(command(unpack(args)))
   if err then

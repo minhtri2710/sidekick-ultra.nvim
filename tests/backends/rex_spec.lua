@@ -606,7 +606,32 @@ describe("rex backend", function()
       })
     end)
 
+    ---Make exec take `value` as the platform for the rest of the case.
+    ---@param value boolean
+    local function on_windows(value)
+      local windows = exec.WINDOWS
+      MiniTest.finally(function()
+        exec.WINDOWS = windows
+      end)
+      exec.WINDOWS = value
+    end
+
+    -- `rex split` has no env flag, and Windows no /usr/bin/env.
+    it("refuses a non-empty tool env on Windows before it reads or creates anything", function()
+      on_windows(true)
+      opts.env = { SKU_A = "1" }
+      rec = started({})
+      local session, err = rex.start(claude, opts)
+      expect.equality({ session, err.id, err.msg:find("tool claude", 1, true) ~= nil, #rec.calls }, {
+        nil,
+        "backend_error",
+        true,
+        0,
+      })
+    end)
+
     it("puts a non-empty tool env in front of the command as /usr/bin/env K=V, keys sorted", function()
+      on_windows(false)
       opts.env = { SKU_B = "2", SKU_A = "1" }
       rec = started({
         [split_head .. " /usr/bin/env SKU_A=1 SKU_B=2 claude --resume"] = fixture("split"),

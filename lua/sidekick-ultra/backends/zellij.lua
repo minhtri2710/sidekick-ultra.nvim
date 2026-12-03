@@ -287,6 +287,10 @@ end
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 function M.start(tool, opts)
+  local prefix, env_err = exec.env_prefix(opts.env, tool.name)
+  if not prefix then
+    return nil, env_err
+  end
   local session = vim.env.ZELLIJ_SESSION_NAME
   local args = {
     "action",
@@ -300,7 +304,7 @@ function M.start(tool, opts)
     "sku-" .. tool.name,
     "--",
   }
-  vim.list_extend(args, exec.env_prefix(opts.env))
+  vim.list_extend(args, prefix)
   vim.list_extend(args, tool.cmd)
   local res, err = run(session, unpack(args))
   if not res then

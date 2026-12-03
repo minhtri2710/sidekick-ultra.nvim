@@ -172,7 +172,7 @@ end
 local tools = {}
 
 ---Rebuild the tool table from the built-ins and the user's `tools` config (already checked). A user entry merges
----field by field over the built-in one (`env` merges key by key); `false` removes a tool.
+---field by field over the built-in one (a user `env` replaces the built-in's whole); `false` removes a tool.
 ---@param user? table<string, sidekick_ultra.ToolConfig|false>
 function M.setup(user)
   tools = vim.deepcopy(builtin)
@@ -180,9 +180,7 @@ function M.setup(user)
     if spec == false then
       tools[name] = nil
     else
-      local base = tools[name] or {}
-      local vars = vim.tbl_extend("force", base.env or {}, spec.env or {})
-      tools[name] = build(name, vim.tbl_extend("force", base, spec, { env = vars }))
+      tools[name] = build(name, vim.tbl_extend("force", tools[name] or {}, spec))
     end
   end
 end
