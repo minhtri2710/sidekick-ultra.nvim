@@ -169,7 +169,8 @@ describe("target", function()
       target.pick({ started_state, tool_state }, {}, function() end)
       local format_item = pick.selects[1].opts.format_item
       local started = format_item(started_state)
-      expect.equality(started:find("claude [herdr] ~/project", 1, true) ~= nil, true)
+      -- fnamemodify(":~") keeps the platform's separator: ~\project on Windows.
+      expect.equality(started:find("claude %[herdr%] ~[/\\]project") ~= nil, true)
       local tool = format_item(tool_state)
       expect.equality(tool:find("claude", 1, true) ~= nil and tool:find("[", 1, true) == nil, true)
     end)

@@ -3,6 +3,7 @@ local helper = require("tests.helpers.backend")
 local proc = require("sidekick-ultra.proc")
 
 local expect = MiniTest.expect
+local WINDOWS = vim.fn.has("win32") == 1
 
 ---A tool whose `is_proc` records every ProcInfo it is asked about and says yes to `cmd` only.
 ---@param seen table[]
@@ -112,8 +113,7 @@ describe("proc", function()
       expect.equality({ name, err.id }, { nil, "backend_error" })
       name, err = proc.tool_of({ a = throwing }, 1, { "x" })
       expect.equality({ name, err.id }, { nil, "backend_error" })
-      ps("node /x/bin/pi\n")
-      name, err = proc.tool_of({ a = throwing }, 1, { "node" })
+      name, err = proc.tool_of({ a = throwing }, 1, { "node" }, "/x/bin/pi")
       expect.equality({ name, err.id }, { nil, "backend_error" })
     end)
   end)
@@ -136,6 +136,22 @@ describe("proc", function()
       expect.equality(ps_calls, {})
     end)
 
+    it("reads nothing, and finds nothing, when no tool is configured", function()
+      ps("node /x/bin/pi\n")
+      expect.equality({ proc.tool_of({}, 7, { "node" }) }, {})
+      expect.equality(ps_calls, {})
+    end)
+
+    -- Windows has no ps: there only a script the backend reports is tested.
+    if WINDOWS then
+      it("reads no script on Windows when none is given: no ps, no error, no tool", function()
+        ps("node /x/bin/pi\n")
+        expect.equality({ proc.tool_of({ pi = tool({}, "pi") }, 7, { "node" }) }, {})
+        expect.equality(ps_calls, {})
+      end)
+      return
+    end
+
     it("reads the script of an interpreter once, and tests only the script after the other words", function()
       local seen = {}
       local tools = { pi = tool(seen, "pi") }
@@ -144,12 +160,6 @@ describe("proc", function()
       expect.equality(#ps_calls, 1)
       expect.equality(ps_calls[1].argv, { "ps", "-ww", "-o", "args=", "-p", "7" })
       expect.equality(seen, { { pid = 7, cmd = "22.1.0" }, { pid = 7, cmd = "pi" } })
-    end)
-
-    it("reads nothing, and finds nothing, when no tool is configured", function()
-      ps("node /x/bin/pi\n")
-      expect.equality({ proc.tool_of({}, 7, { "node" }) }, {})
-      expect.equality(ps_calls, {})
     end)
 
     it("finds no tool for an interpreter that runs no script, or one that is not a tool", function()

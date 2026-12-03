@@ -11,7 +11,9 @@ local zellij = require("sidekick-ultra.backends.zellij")
 
 local expect = MiniTest.expect
 
-local STUB = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/bin/zellij"
+---Every tool's command: only argv data here, since zellij runs nothing but the recorded zellij calls.
+local SH = { "/bin/sh" }
+
 local SECRET = helper.SECRET
 local ok = helper.ok
 -- The real wait, for the one case that must run the event loop while `vim.wait` is faked.
@@ -120,20 +122,13 @@ describe("zellij backend", function()
     end
     dir = vim.fn.tempname()
     vim.fn.mkdir(dir, "p")
-    bin = dir .. "/zellij"
-    -- The same stub as tests/bin/zellij, so a call that escapes the seam leaves the marker minit checks.
-    vim.fn.writefile(vim.fn.readfile(STUB), bin)
-    vim.uv.fs_chmod(bin, 493)
-    bin = vim.fn.exepath(bin)
+    bin = fake.stub(dir, "zellij")
     for _, var in ipairs(VARS) do
       env[var] = vim.env[var]
     end
-    vim.env.PATH = dir .. ":" .. env.PATH
+    vim.env.PATH = dir .. fake.PATH_SEP .. env.PATH
     vim.env.ZELLIJ, vim.env.ZELLIJ_PANE_ID, vim.env.ZELLIJ_SESSION_NAME = nil, nil, nil
-    fake.reset(
-      { claude = { cmd = fake.INSTALLED }, codex = { cmd = fake.INSTALLED } },
-      { zellij = { enabled = false } }
-    )
+    fake.reset({ claude = { cmd = SH }, codex = { cmd = SH } }, { zellij = { enabled = false } })
     zellij.setup()
   end)
 
@@ -1098,7 +1093,7 @@ describe("zellij backend", function()
     before_each(function()
       fake.reset({
         claude = {
-          cmd = fake.INSTALLED,
+          cmd = SH,
           is_proc = function()
             error("boom")
           end,
@@ -1158,10 +1153,10 @@ describe("zellij backend", function()
     before_each(function()
       cap = notify.capture()
       fake.reset({
-        claude = { cmd = fake.INSTALLED },
-        gemini = { cmd = fake.INSTALLED },
-        aider = { cmd = fake.INSTALLED },
-        qwen = { cmd = fake.INSTALLED },
+        claude = { cmd = SH },
+        gemini = { cmd = SH },
+        aider = { cmd = SH },
+        qwen = { cmd = SH },
       }, { zellij = { enabled = false } })
     end)
 
@@ -1213,7 +1208,7 @@ describe("zellij backend", function()
       local seen = {}
       fake.reset({
         spy = {
-          cmd = fake.INSTALLED,
+          cmd = SH,
           is_proc = function(info)
             table.insert(seen, info)
             return true
