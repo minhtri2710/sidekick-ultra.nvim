@@ -64,7 +64,7 @@ or call `require("sidekick-ultra").setup({})` yourself. `setup()` validates the 
 }
 ```
 
-Tool fields: `cmd` (non-empty list), `env` (replaces the built-in's whole: opencode's sets `OPENCODE_THEME = "system"`, and `env = {}` clears it), `url`, `is_proc` (Vim regex or a function of `{ pid, cmd }`, where `cmd` is one program name and `pid` is absent on zellij; the default matches the basename of `cmd[1]` as a word, and a built-in keeps its own program name when you change its `cmd`), `mux_focus` (send a focus-in event before input), `location` (`plain`, `claude` or `escaped`: how file locations are written in sent text).
+Tool fields: `cmd` (non-empty list), `env` (replaces the built-in's whole: opencode's sets `OPENCODE_THEME = "system"`, and `env = {}` clears it), `url`, `is_proc` (Vim regex or a function of `{ pid, cmd }`, where `cmd` is one program name and `pid` is absent on zellij; the default matches the basename of `cmd[1]` as the whole program name (`claude` matches `claude`, not `claude-helper`; on Windows also `claude.exe` or `claude.cmd`), and a built-in keeps its own program name when you change its `cmd`), `mux_focus` (send a focus-in event before input), `location` (`plain`, `claude` or `escaped`: how file locations are written in sent text).
 
 Built-in tools: aider, amazon_q, claude, codex, copilot, crush, cursor, gemini, grok, opencode, pi, qwen.
 
