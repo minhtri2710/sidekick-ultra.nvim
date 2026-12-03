@@ -122,6 +122,57 @@ function M.ucomm(pid)
   return ucomm
 end
 
+---The bins an npm package maps to `script` in its package.json: npm names a tool's shim (`<tool>.cmd` on Windows) or
+---bin-link after its bin, while the script that runs can have any name (`dist/index.js`). Only an absolute script path
+---inside a `node_modules/<name>` or `node_modules/@scope/<name>` package (the last node_modules of the path) is looked
+---up, and only that package.json's `bin` and `name` are read: a string bin is named after the package without its
+---scope. An unreadable or invalid package.json, or a script no bin maps, gives none.
+---@param script string
+---@return string[] names
+local function bin_names(script)
+  if vim.fn.isabsolutepath(script) == 0 then
+    return {}
+  end
+  local parts = vim.split(script, "[/\\]")
+  local at
+  for i = #parts, 1, -1 do
+    if parts[i] == "node_modules" then
+      at = i
+      break
+    end
+  end
+  local root = at and parts[at + 1] and (parts[at + 1]:sub(1, 1) == "@" and at + 2 or at + 1)
+  if not root or root >= #parts then
+    return {}
+  end
+  local file = io.open(table.concat(parts, "/", 1, root) .. "/package.json", "r")
+  if not file then
+    return {}
+  end
+  local text = file:read("a")
+  file:close()
+  local ok, pkg = pcall(vim.json.decode, text or "")
+  if not ok or type(pkg) ~= "table" then
+    return {}
+  end
+  local rel = table.concat(parts, "/", root + 1)
+  local function maps(path)
+    return type(path) == "string" and (path:gsub("\\", "/"):gsub("^%./", "")) == rel
+  end
+  local names = {}
+  if type(pkg.bin) == "string" and type(pkg.name) == "string" and maps(pkg.bin) then
+    table.insert(names, pkg.name:match("[^/]+$"))
+  elseif type(pkg.bin) == "table" then
+    for name, path in pairs(pkg.bin) do
+      if type(name) == "string" and maps(path) then
+        table.insert(names, name)
+      end
+    end
+    table.sort(names)
+  end
+  return names
+end
+
 ---The configured tool that process `pid`, known by `words`, runs.
 ---@param configured table<string, sidekick_ultra.Tool>
 ---@param pid integer
@@ -150,7 +201,7 @@ function M.tool_of(configured, pid, words, script)
   end
   local name_of_script, script_err
   if script then
-    name_of_script = procname.script_name(script) or ""
+    return M.find(configured, pid, vim.list_extend({ procname.script_name(script) or "" }, bin_names(script)))
   elseif WINDOWS then
     return nil
   else

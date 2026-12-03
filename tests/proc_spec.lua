@@ -119,6 +119,66 @@ describe("proc", function()
   end)
 
   describe("tool_of", function()
+    ---A package installed as node_modules/<name> under a fresh directory, its package.json `json` (a table is
+    ---encoded, a string written as is; nil writes none). Returns the absolute path of `script` in it.
+    ---@param name string
+    ---@param json table|string|nil
+    ---@param script string
+    ---@return string path
+    local function package(name, json, script)
+      local top = vim.fn.tempname()
+      MiniTest.finally(function()
+        vim.fn.delete(top, "rf")
+      end)
+      local root = vim.fs.joinpath(top, "node_modules", name)
+      vim.fn.mkdir(vim.fs.dirname(vim.fs.joinpath(root, script)), "p")
+      if json then
+        local text = type(json) == "table" and vim.json.encode(json) or json
+        vim.fn.writefile({ text }, vim.fs.joinpath(root, "package.json"))
+      end
+      return vim.fs.joinpath(root, script)
+    end
+
+    -- On Windows the npm shim <tool>.cmd runs the bin's own script, which can have any name (`dist/index.js`); npm
+    -- named the shim after the bin that package.json maps to that script.
+    it("names a script in an npm package by the bin its package.json maps to it", function()
+      local tools = { gemini = tool({}, "gemini"), qwen = tool({}, "qwen") }
+      for _, row in ipairs({
+        { "@google/gemini-cli", { bin = { gemini = "dist/index.js" } }, "gemini" },
+        { "@google/gemini-cli", { bin = { gemini = "./dist/index.js" } }, "gemini" },
+        { "@google/gemini-cli", { bin = { gemini = "dist\\index.js" } }, "gemini" },
+        -- A string bin is named after the package, without its scope.
+        { "@x/qwen", { name = "@x/qwen", bin = "dist/index.js" }, "qwen" },
+      }) do
+        local path = package(row[1], row[2], "dist/index.js")
+        expect.equality({ row[2], proc.tool_of(tools, 7, { "node" }, path) }, { row[2], row[3] })
+      end
+      expect.equality(ps_calls, {})
+    end)
+
+    it("takes no bin for a script its package does not map, or without a readable package in node_modules", function()
+      local tools = { gemini = tool({}, "gemini") }
+      local bin = { bin = { gemini = "dist/index.js" } }
+      for _, path in ipairs({
+        package("@google/gemini-cli", bin, "dist/worker.js"),
+        package("@google/gemini-cli", nil, "dist/index.js"),
+        package("@google/gemini-cli", "{not json", "dist/index.js"),
+        package("@google/gemini-cli", { name = "gemini", bin = "dist/other.js" }, "dist/index.js"),
+        "node_modules/@google/gemini-cli/dist/index.js",
+      }) do
+        expect.equality({ path, proc.tool_of(tools, 7, { "node" }, path) }, { path })
+      end
+      -- A package.json beside a script that is in no node_modules package is not read.
+      local top = vim.fn.tempname()
+      MiniTest.finally(function()
+        vim.fn.delete(top, "rf")
+      end)
+      vim.fn.mkdir(vim.fs.joinpath(top, "dist"), "p")
+      vim.fn.writefile({ vim.json.encode(bin) }, vim.fs.joinpath(top, "package.json"))
+      expect.equality({ proc.tool_of(tools, 7, { "node" }, vim.fs.joinpath(top, "dist", "index.js")) }, {})
+      expect.equality(ps_calls, {})
+    end)
+
     it("tries the words in the order given and returns the first tool they satisfy", function()
       local seen = {}
       local tools = { claude = tool(seen, "claude") }
