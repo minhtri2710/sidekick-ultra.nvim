@@ -733,6 +733,36 @@ describe("herdr backend", function()
       refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })
     end)
 
+    ---process-info whose foreground entry (pid this nvim) is node with `argv`, its name as herdr shows it on Windows.
+    local function node_front(argv)
+      return patched("process_info_claude", function(data)
+        local info = data.result.process_info
+        local entry = info.foreground_processes[2]
+        entry.pid, info.foreground_process_group_id = SELF_PID, SELF_PID
+        entry.argv0, entry.name, entry.argv = "node", "node.exe", argv
+      end)
+    end
+
+    -- Seen on windows-latest (diag run 46855717572): an npm shim runs node, and herdr's argv holds the script, a path
+    -- with a space as one word. Windows has no ps, and the after_each refuses any command but herdr.
+    it("reads the script node runs from herdr's argv, never from ps", function()
+      for _, row in ipairs({
+        { { "node", "/opt/npm sp/bin/claude.js" }, true },
+        { { "node", "--require", "/opt/hook.js", "/opt/bin/claude.js", "--resume" }, true },
+        { { "node", "/opt/bin/other.js", "claude" }, false },
+        { { "node", "-e", "require('/opt/bin/claude.js')" }, false },
+        { { "node" }, false },
+      }) do
+        install(routes({ ["pane process-info"] = node_front(row[1]) }))
+        local ok, err = send(pane_session(), "x")
+        expect.equality(
+          { row[1], ok ~= nil, err and err.id },
+          { row[1], row[2], not row[2] and "backend_error" or nil }
+        )
+        expect.equality(#rec.calls, row[2] and 3 or 2)
+      end
+    end)
+
     it("names the pid and the program that is in front", function()
       install(routes({
         ["pane process-info"] = patched("process_info_claude", function(data)

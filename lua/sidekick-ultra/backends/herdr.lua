@@ -1,12 +1,14 @@
 ---The herdr backend: sessions are herdr panes whose detected agent kind is a configured tool. nvim talks to the
 ---server it runs under (`HERDR_SOCKET_PATH` is inherited); no command passes `--session`, `--remote` or `--machine`.
 ---Only pids, names, ids, cwds, states and a foreground process's argv0 are read from herdr's answers, plus, for a
----`cmd.exe /c <file>.cmd` front (an npm shim on Windows), its `/c` switch and that file's name; other argv words,
----cmdline and environment never are.
+---`cmd.exe /c <file>.cmd` front (an npm shim on Windows), its `/c` switch and that file's name, and for a node or
+---python front, its flags up to the script word and that word's name (procname); other argv words, cmdline and
+---environment never are.
 local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
+local procname = require("sidekick-ultra.procname")
 
 local M = { name = "herdr" }
 
@@ -302,7 +304,15 @@ local function tool_in_front(pane_id, tool)
       table.insert(words, word)
     end
   end
-  local matched, tool_err = proc.tool_of({ [tool.name] = tool }, process.pid, words)
+  -- herdr reports argv as words, so a script path with a space is one word; Windows has no ps to read it otherwise.
+  local argv = process.argv
+  local script = type(argv) == "table"
+      and vim.iter(argv):all(function(word)
+        return type(word) == "string"
+      end)
+      and procname.script(argv)
+    or nil
+  local matched, tool_err = proc.tool_of({ [tool.name] = tool }, process.pid, words, script)
   if tool_err then
     return nil, nil, tool_err
   end
