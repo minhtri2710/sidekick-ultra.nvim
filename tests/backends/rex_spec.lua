@@ -419,7 +419,8 @@ describe("rex backend", function()
       end, list)
     end
 
-    -- rex reports the script an interpreter runs as `script` (none for `-e`/`-c` code or `-m`); then no ps runs.
+    -- rex reports the script an interpreter runs as `script` (none for `-m`, and taken to be none for `-e`/`-c` code,
+    -- which was not seen live); then no ps runs.
     it("finds a node tool by the script rex reports, without ps, and records the interpreter's process", function()
       rec = record(node_routes({ name = "node", argv0 = "node", script = "/x/bin/pi" }))
       local pid, name = fake.self_proc()
@@ -441,6 +442,11 @@ describe("rex backend", function()
 
     it("reads the interpreter from argv0 when the name is something else", function()
       expect.equality(listed({ name = "22.1.0", argv0 = "/usr/local/bin/node", script = "/x/bin/pi.js" }), { "pi" })
+    end)
+
+    -- UNVERIFIED.txt: a python script file reported as `script` is pinned here only.
+    it("finds a python tool by the script rex reports, without ps", function()
+      expect.equality(listed({ name = "Python", argv0 = "python3", script = "/x/bin/aider" }), { "aider" })
     end)
 
     it("keeps a block whose script is no tool, or that runs code, out of the list", function()
