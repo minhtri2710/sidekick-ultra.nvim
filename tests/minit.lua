@@ -1,11 +1,13 @@
 -- Test entry point: nvim --headless -u NONE -l tests/minit.lua (run through scripts/test).
 local root = vim.fs.dirname(vim.fs.dirname(vim.uv.fs_realpath(debug.getinfo(1, "S").source:sub(2))))
-local stubs = assert(vim.uv.fs_realpath(root .. "/tests/bin"))
+local stubs = vim.fs.normalize(assert(vim.uv.fs_realpath(root .. "/tests/bin")))
+
+local stub_ext = vim.fn.has("win32") == 1 and ".cmd" or ""
 
 for _, name in ipairs({ "herdr", "rex", "tmux", "zellij" }) do
   local found = vim.fn.exepath(name)
   local real = found ~= "" and vim.uv.fs_realpath(found) or nil
-  if real ~= stubs .. "/" .. name then
+  if not real or vim.fs.normalize(real) ~= stubs .. "/" .. name .. stub_ext then
     vim.uv.fs_write(2, ("minit: %s resolves to %q, not the stub in tests/bin; refusing to run\n"):format(name, found))
     vim.cmd("cquit 2")
   end

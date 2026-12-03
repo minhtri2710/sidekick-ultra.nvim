@@ -211,7 +211,8 @@ describe("tools", function()
 
   describe("installed", function()
     it("checks that cmd[1] is executable", function()
-      expect.equality(tools.installed({ cmd = { "sh" } }), true)
+      -- A bare name is looked up on PATH, where the suite puts the stubs.
+      expect.equality(tools.installed({ cmd = { "herdr" } }), true)
       expect.equality(tools.installed({ cmd = { "sku-no-such-binary" } }), false)
     end)
   end)
