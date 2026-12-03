@@ -58,7 +58,6 @@ jobs:
       HERDR_BIN_PATH: sku-ci-leak
       HERDR_CONFIG_PATH: sku-ci-leak
       REX_SERVER: sku-ci-leak
-      REX_SESSION: sku-ci-leak
       REX_BLOCK: sku-ci-leak
       REX_BIN_DIR: sku-ci-leak
       REX_CLIENT: sku-ci-leak
@@ -104,7 +103,6 @@ jobs:
       HERDR_BIN_PATH: sku-ci-leak
       HERDR_CONFIG_PATH: sku-ci-leak
       REX_SERVER: sku-ci-leak
-      REX_SESSION: sku-ci-leak
       REX_BLOCK: sku-ci-leak
       REX_BIN_DIR: sku-ci-leak
       REX_CLIENT: sku-ci-leak
