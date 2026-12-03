@@ -2,6 +2,8 @@
 ---node or python script runs as its interpreter (`node /opt/bin/gemini ...`), so the script's name stands for it. Only
 ---the script word is read.
 
+local exec = require("sidekick-ultra.exec")
+
 local M = {}
 
 ---@param list string[]
@@ -111,9 +113,12 @@ local NODE_EVAL_FLAGS = set({ "-e", "--eval", "-p", "--print", "--run", "-" })
 ---in `python3 --help` (3.9.6).
 local PYTHON_VALUE_FLAGS = set({ "-W", "-X", "--check-hash-based-pycs" })
 
----@param program string basename of the program
+---@param program string basename of the program; on Windows, where names ignore case, `node.exe` is `node`
 ---@return "node"|"python"? family
 local function family(program)
+  if exec.WINDOWS then
+    program = program:lower():gsub("%.exe$", "")
+  end
   if program == "node" or program == "nodejs" or program == "bun" then
     return "node"
   end

@@ -755,13 +755,16 @@ describe("herdr backend", function()
       refused({ "cmd.exe", "/c", [[D:\npm\claude.cmd]] })
     end)
 
-    ---process-info whose foreground entry (pid this nvim) is node with `argv`, its name as herdr shows it on Windows.
-    local function node_front(argv)
+    ---process-info whose foreground entry (pid this nvim) is node with `argv` and `argv0` (default "node"), its name as
+    ---herdr shows it on Windows.
+    ---@param argv string[]
+    ---@param argv0? string
+    local function node_front(argv, argv0)
       return patched("process_info_claude", function(data)
         local info = data.result.process_info
         local entry = info.foreground_processes[2]
         entry.pid, info.foreground_process_group_id = SELF_PID, SELF_PID
-        entry.argv0, entry.name, entry.argv = "node", "node.exe", argv
+        entry.argv0, entry.name, entry.argv = argv0 or "node", "node.exe", argv
       end)
     end
 
@@ -782,6 +785,20 @@ describe("herdr backend", function()
           { row[1], row[2], not row[2] and "backend_error" or nil }
         )
         expect.equality(#rec.calls, row[2] and 3 or 2)
+      end
+    end)
+
+    -- herdr's own Windows process-tree test has node.exe as argv0 and first argv word (a shim that runs the node.exe
+    -- beside it, "%dp0%\node.exe"). On Windows an executable extension names the same program.
+    it("takes node.exe, bare or as a path, as node on Windows", function()
+      local windows = exec.WINDOWS
+      MiniTest.finally(function()
+        exec.WINDOWS = windows
+      end)
+      exec.WINDOWS = true
+      for _, node in ipairs({ "node.exe", "NODE.EXE", "C:/Program Files/nodejs/node.exe" }) do
+        install(routes({ ["pane process-info"] = node_front({ node, "C:/npm/node_modules/x/bin/claude.js" }, node) }))
+        expect.equality({ node, send(pane_session(), "x") ~= nil }, { node, true })
       end
     end)
 
