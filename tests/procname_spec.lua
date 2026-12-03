@@ -6,6 +6,15 @@ local tools = require("sidekick-ultra.tools")
 
 describe("procname", function()
   describe("is_interpreter", function()
+    local windows
+    before_each(function()
+      -- Names differ by platform: a row sets exec.WINDOWS to take Windows's.
+      windows, exec.WINDOWS = exec.WINDOWS, false
+    end)
+    after_each(function()
+      exec.WINDOWS = windows
+    end)
+
     it("takes node, nodejs, bun, python, python3, python3.<N> and Python", function()
       for _, name in ipairs({ "node", "nodejs", "bun", "python", "python3", "python3.12", "python3.9", "Python" }) do
         expect.equality({ name, procname.is_interpreter(name) }, { name, true })
@@ -29,6 +38,24 @@ describe("procname", function()
         "",
       }) do
         expect.equality({ name, procname.is_interpreter(name) }, { name, false })
+      end
+    end)
+
+    -- On Windows a name ignores case and an executable is named with .exe; elsewhere both are part of the name.
+    it("takes an interpreter in any case and with .exe on Windows only", function()
+      for _, row in ipairs({
+        { "node.exe", true },
+        { "NODE.EXE", true },
+        { "Python3", true },
+        { "python3.12.exe", true },
+        { "nodemon.exe", false },
+        { "node.exe.exe", false },
+        { "node.cmd", false },
+      }) do
+        exec.WINDOWS = true
+        local on = procname.is_interpreter(row[1])
+        exec.WINDOWS = false
+        expect.equality({ row[1], on, procname.is_interpreter(row[1]) }, { row[1], row[2], false })
       end
     end)
   end)
