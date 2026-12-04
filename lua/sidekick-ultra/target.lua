@@ -229,6 +229,7 @@ function M.current(state)
     no_match()
     return nil
   end
+  -- `state` has a session, so `refreshed` returns its session state.
   return fresh --[[@as sidekick_ultra.Target?]]
 end
 

@@ -293,8 +293,8 @@ local function node_name(node, text_of)
     end
   end
   for i = 0, node:named_child_count() - 1 do
-    local child = node:named_child(i) --[[@as TSNode]]
-    if child:type():find("identifier", 1, true) then
+    local child = node:named_child(i)
+    if child and child:type():find("identifier", 1, true) then
       return text_of(child)
     end
   end
