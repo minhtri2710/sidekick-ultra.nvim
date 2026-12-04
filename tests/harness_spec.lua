@@ -34,7 +34,6 @@ describe("test harness", function()
       "HERDR_BIN_PATH",
       "HERDR_CONFIG_PATH",
       "REX_SERVER",
-      "REX_SESSION",
       "REX_BLOCK",
       "REX_BIN_DIR",
       "REX_CLIENT",
