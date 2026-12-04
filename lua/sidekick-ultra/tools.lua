@@ -1,6 +1,7 @@
 ---The tools the plugin can drive: the built-in specs, the user's `tools` config merged over them, the validation of
 ---that config, and how a tool is recognised among running processes.
 local check = require("sidekick-ultra.check")
+local exec = require("sidekick-ultra.exec")
 local location = require("sidekick-ultra.location")
 
 ---@class sidekick_ultra.ToolConfig
@@ -32,19 +33,18 @@ local function matcher(re)
 end
 
 local EXECUTABLE_EXT = { bat = true, cmd = true, com = true, exe = true }
--- Read once: is_proc may run where vim.fn cannot.
-local WINDOWS = vim.fn.has("win32") == 1
 
----A program name without its Windows executable extension (`claude.exe`, `claude.CMD`), which names the same program
----there. Elsewhere the extension is part of the name.
+---A program name as Windows compares it: in lower case and without its executable extension (`Claude.exe`,
+---`claude.CMD`), which name the same program there. Elsewhere case and extension are part of the name.
 ---@param name string
 ---@return string
 local function stem(name)
-  if not WINDOWS then
+  if not exec.WINDOWS then
     return name
   end
+  name = name:lower()
   local base, ext = name:match("^(.+)%.(%w+)$")
-  return base and EXECUTABLE_EXT[ext:lower()] and base or name
+  return base and EXECUTABLE_EXT[ext] and base or name
 end
 
 ---The program by its whole name: a send goes to whatever passes, so `claude-helper` or `my-claude` is not `claude`.

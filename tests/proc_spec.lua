@@ -3,7 +3,6 @@ local helper = require("tests.helpers.backend")
 local proc = require("sidekick-ultra.proc")
 
 local expect = MiniTest.expect
-local WINDOWS = vim.fn.has("win32") == 1
 
 ---A tool whose `is_proc` records every ProcInfo it is asked about and says yes to `cmd` only.
 ---@param seen table[]
@@ -28,7 +27,7 @@ local function cmds(seen)
 end
 
 describe("proc", function()
-  local orig_run, ps_calls, ps_route
+  local orig_run, ps_calls, ps_route, windows
 
   ---@param route table|string the answer of `ps`: a result table, or its stdout
   local function ps(route)
@@ -36,6 +35,8 @@ describe("proc", function()
   end
 
   before_each(function()
+    -- The ps rows read a stubbed ps on every platform; a row sets exec.WINDOWS to take Windows's path.
+    windows, exec.WINDOWS = exec.WINDOWS, false
     orig_run, ps_calls, ps_route = exec.run, {}, nil
     exec.run = function(argv, opts)
       expect.equality(argv[1], "ps")
@@ -45,7 +46,7 @@ describe("proc", function()
   end)
 
   after_each(function()
-    exec.run = orig_run
+    exec.run, exec.WINDOWS = orig_run, windows
   end)
 
   describe("name", function()
@@ -114,6 +115,9 @@ describe("proc", function()
       name, err = proc.tool_of({ a = throwing }, 1, { "x" })
       expect.equality({ name, err.id }, { nil, "backend_error" })
       name, err = proc.tool_of({ a = throwing }, 1, { "node" }, "/x/bin/pi")
+      expect.equality({ name, err.id }, { nil, "backend_error" })
+      ps("node /x/bin/pi\n")
+      name, err = proc.tool_of({ a = throwing }, 1, { "node" })
       expect.equality({ name, err.id }, { nil, "backend_error" })
     end)
   end)
@@ -203,14 +207,12 @@ describe("proc", function()
     end)
 
     -- Windows has no ps: there only a script the backend reports is tested.
-    if WINDOWS then
-      it("reads no script on Windows when none is given: no ps, no error, no tool", function()
-        ps("node /x/bin/pi\n")
-        expect.equality({ proc.tool_of({ pi = tool({}, "pi") }, 7, { "node" }) }, {})
-        expect.equality(ps_calls, {})
-      end)
-      return
-    end
+    it("reads no script on Windows when none is given: no ps, no error, no tool", function()
+      exec.WINDOWS = true
+      ps("node /x/bin/pi\n")
+      expect.equality({ proc.tool_of({ pi = tool({}, "pi") }, 7, { "node" }) }, {})
+      expect.equality(ps_calls, {})
+    end)
 
     it("reads the script of an interpreter once, and tests only the script after the other words", function()
       local seen = {}
