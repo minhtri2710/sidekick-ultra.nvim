@@ -193,6 +193,7 @@ One entry per attached session, with `state` set when the backend reports one. T
 
 ```sh
 make check        # stylua --check, selene, and the test suite
+make typecheck    # lua-language-server on lua/, against the runtime of nvim on PATH (CI: 0.12.6)
 make test-floor   # the suite under Neovim 0.11.2, fetched into .tests/ (or NVIM_FLOOR=/path/to/nvim)
 ```
 
