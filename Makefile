@@ -10,9 +10,8 @@ lint:
 test:
 	env -u SKU_SPEC scripts/test
 
-NVIM_FLOOR ?= $(CURDIR)/.tests/nvim-0.11/nvim-macos-arm64/bin/nvim
-
+# Without NVIM_FLOOR, scripts/nvim-floor fetches Neovim 0.11.2 into .tests/.
 test-floor:
-	env -u SKU_SPEC NVIM="$(NVIM_FLOOR)" scripts/test
+	nvim='$(NVIM_FLOOR)'; [ -n "$$nvim" ] || nvim=$$(scripts/nvim-floor) || exit 1; env -u SKU_SPEC NVIM="$$nvim" scripts/test
 
 check: fmt lint test
