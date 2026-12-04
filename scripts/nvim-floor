@@ -1,0 +1,38 @@
+#!/bin/sh
+# Prints the path of Neovim 0.11.2, the supported floor, fetching it into .tests/ on first use.
+set -eu
+
+version=0.11.2
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+
+# sha256 sums from https://github.com/neovim/neovim/releases/download/v0.11.2/shasum.txt
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) asset=nvim-macos-arm64 sum=e14c092d91f81ec5f1d533baae2b20730e93316eb4aafec0d2d00f0e0193d39e ;;
+  Darwin-x86_64) asset=nvim-macos-x86_64 sum=f51b4601a390c07ecd0bdf46d52c060aba88eadbb2ac3a25f2d953f2ce138d23 ;;
+  Linux-x86_64) asset=nvim-linux-x86_64 sum=a9b24157672eb218ff3e33ef3f8c08db26f8931c5c04bdb0e471371dd1dfe63e ;;
+  Linux-aarch64 | Linux-arm64) asset=nvim-linux-arm64 sum=8a832289ba2a17918b7a893160fcc4b24ba87141a5a07cdbb7304d53834c0c40 ;;
+  *)
+    echo "no Neovim $version build for $(uname -s) $(uname -m); set NVIM_FLOOR to its nvim" >&2
+    exit 1
+    ;;
+esac
+
+dir=$root/.tests/nvim-$version
+bin=$dir/$asset/bin/nvim
+if [ ! -x "$bin" ]; then
+  mkdir -p "$dir"
+  tmp=$(mktemp -d "$dir/fetch-XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT INT TERM
+  curl -fsSLo "$tmp/nvim.tar.gz" "https://github.com/neovim/neovim/releases/download/v$version/$asset.tar.gz"
+  # Fedora has no shasum; macOS has a BSD sha256sum that does not read a check list from stdin.
+  if command -v shasum >/dev/null 2>&1; then
+    echo "$sum  $tmp/nvim.tar.gz" | shasum -a 256 -c >&2
+  else
+    echo "$sum  $tmp/nvim.tar.gz" | sha256sum -c >&2
+  fi
+  tar -xzf "$tmp/nvim.tar.gz" -C "$tmp"
+  # Extracted beside the target and moved in whole, so an interrupted fetch never leaves a partial tree.
+  rm -rf "${dir:?}/$asset"
+  mv "$tmp/$asset" "$dir/$asset"
+fi
+echo "$bin"
