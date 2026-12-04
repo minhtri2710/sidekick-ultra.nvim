@@ -31,8 +31,11 @@ if [ ! -x "$bin" ]; then
     echo "$sum  $tmp/nvim.tar.gz" | sha256sum -c >&2
   fi
   tar -xzf "$tmp/nvim.tar.gz" -C "$tmp"
-  # Extracted beside the target and moved in whole, so an interrupted fetch never leaves a partial tree.
-  rm -rf "${dir:?}/$asset"
-  mv "$tmp/$asset" "$dir/$asset"
+  # rename(2) moves the tree in whole and refuses a non-empty target, so a fetch running
+  # at the same time in this worktree neither deletes our tree nor lands inside it.
+  if ! perl -e 'rename $ARGV[0], $ARGV[1] or exit 1' "$tmp/$asset" "$dir/$asset" && [ ! -x "$bin" ]; then
+    echo "$dir/$asset exists without bin/nvim; remove it and run again" >&2
+    exit 1
+  fi
 fi
 echo "$bin"
