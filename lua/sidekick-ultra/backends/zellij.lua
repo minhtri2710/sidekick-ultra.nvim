@@ -141,6 +141,7 @@ end
 local function session_names()
   local res, err = exec.check(command(nil, "list-sessions", "-n", "-s"))
   if not res then
+    ---@cast err -nil
     if (err.stderr or ""):find("No active zellij sessions", 1, true) then
       return {}
     end
@@ -171,6 +172,7 @@ function M.list(configured)
   for _, session in ipairs(sessions) do
     local panes, panes_err = panes_of(session)
     if not panes then
+      ---@cast panes_err -nil
       -- A session that vanished since list-sessions (or that can only be resurrected) has no panes to list.
       if not session_gone(panes_err) then
         return nil, panes_err
@@ -205,6 +207,7 @@ end
 local function alive(session, tool)
   local panes, err = panes_of(session.zellij_session)
   if not panes then
+    ---@cast err -nil
     if session_gone(err) then
       return false
     end
@@ -246,6 +249,7 @@ local function started_session(tool, session, id)
   while true do
     local panes, panes_err = panes_of(session)
     if not panes then
+      ---@cast panes_err -nil
       if not panes_err.empty then
         return nil, panes_err
       end

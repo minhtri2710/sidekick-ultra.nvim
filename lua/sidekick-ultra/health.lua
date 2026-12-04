@@ -19,6 +19,7 @@ local function report_version(name, bin, version)
   local min = version.min
   local res, err = exec.run({ bin, version.flag })
   if not res then
+    ---@cast err -nil
     health.warn(("%s: cannot read the version: %s"):format(name, err.msg))
   elseif res.code ~= 0 then
     health.warn(("%s: the version command exited with %d"):format(name, res.code))
@@ -117,6 +118,7 @@ function M.check()
   if start then
     health.ok(("nvim runs inside %s: start is available"):format(start.name))
   else
+    ---@cast err -nil
     health.info("start is unavailable: " .. err.msg)
   end
 

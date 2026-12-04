@@ -87,6 +87,7 @@ local FUNCTIONS = { "available", "inside", "list", "start", "send", "submit", "f
 function M.guard_send(session, is_blocked)
   local blocked, err = is_blocked(session)
   if blocked == nil then
+    ---@cast err -nil
     return nil,
       errors.new("status_unreadable", ("cannot read the state of %s: %s"):format(session.id, err.msg), {
         code = err.code,

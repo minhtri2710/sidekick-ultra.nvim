@@ -180,6 +180,7 @@ function M.list(tools)
   -- src/cli/server_not_running.rs) there are no panes.
   local panes, err = query({ "herdr", "pane", "list" }, "panes")
   if not panes then
+    ---@cast err -nil
     if envelope_code(err) == "server_not_running" then
       return {}
     end
@@ -232,10 +233,14 @@ end
 ---@return sidekick_ultra.Error? err
 local function start_agent(argv)
   local agent, err = query(argv, "agent", START_TIMEOUT_MS + exec.DEFAULT_TIMEOUT_MS)
-  if not agent and envelope_code(err) == "agent_not_ready" then
+  if agent then
+    return agent
+  end
+  ---@cast err -nil
+  if envelope_code(err) == "agent_not_ready" then
     return { agent_status = "blocked" }
   end
-  return agent, err
+  return nil, err
 end
 
 ---The tool name a Windows command shim stands for: `name` of argv `{cmd.exe, /c, "<dir>\name.cmd [args]", ...}`.
@@ -343,6 +348,7 @@ end
 local function close_failed(pane_id, err)
   local closed, close_err = exec.check({ "herdr", "pane", "close", pane_id })
   if not closed then
+    ---@cast close_err -nil
     err.msg = ("%s (closing the new pane %s also failed: %s)"):format(err.msg, pane_id, close_err.msg)
   end
   return nil, err
@@ -392,6 +398,7 @@ function M.start(tool, opts)
   end
   local agent, start_err = start_agent(start)
   if not agent then
+    ---@cast start_err -nil
     return close_failed(new_id, start_err)
   end
 

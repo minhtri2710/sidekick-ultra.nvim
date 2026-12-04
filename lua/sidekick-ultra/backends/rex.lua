@@ -236,19 +236,18 @@ function M.list(configured)
       if fg_err then
         return nil, fg_err
       end
-      local name, match_err
       if fg then
-        name, match_err = tool_of(configured, fg)
-      end
-      if match_err then
-        return nil, match_err
-      end
-      if name then
-        local session, session_err = session_of(name, entry.session_id, bid, fg)
-        if session_err then
-          return nil, session_err
+        local name, match_err = tool_of(configured, fg)
+        if match_err then
+          return nil, match_err
         end
-        table.insert(ret, session)
+        if name then
+          local session, session_err = session_of(name, entry.session_id, bid, fg)
+          if session_err then
+            return nil, session_err
+          end
+          table.insert(ret, session)
+        end
       end
     end
   end

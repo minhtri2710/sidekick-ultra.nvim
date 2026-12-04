@@ -165,6 +165,7 @@ end
 function M.list(configured)
   local res, err = run({ "list-panes", "-a", "-F", LIST_FORMAT })
   if not res then
+    ---@cast err -nil
     if no_server(err) then
       return {}
     end
@@ -189,6 +190,8 @@ function M.list(configured)
         return nil, find_err
       end
       if name then
+        ---@cast pid -nil
+        ---@cast proc_name -nil
         local ucomm, ucomm_err = proc.ucomm(pid)
         if ucomm_err then
           return nil, ucomm_err
@@ -232,6 +235,7 @@ local function started_session(tool, opts, pane, root)
     end
     pid = root
   end
+  ---@cast proc_name -nil
   return session_of(tool.name, pane, opts.cwd, pid, proc_name)
 end
 

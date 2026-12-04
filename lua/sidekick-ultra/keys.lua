@@ -124,7 +124,7 @@ end
 
 ---lazy.nvim key specs (lhs, mode, desc; no rhs) for a prefix.
 ---@param prefix string
----@return LazyKeysSpec[]
+---@return { [1]: string, mode: string[], desc: string }[]
 function M.triggers(prefix)
   return vim.tbl_map(function(key)
     -- selene: allow(mixed_table)

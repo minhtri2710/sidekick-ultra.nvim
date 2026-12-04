@@ -98,6 +98,7 @@ function M.validate(opts)
   if key_problem then
     return nil, from_problem(key_problem)
   end
+  ---@cast resolved -nil
   cfg.keys = resolved
 
   for _, section in ipairs(SECTIONS) do
@@ -156,6 +157,7 @@ local current = defaults()
 function M.setup(opts)
   local cfg, err = M.validate(opts)
   if not cfg then
+    ---@cast err -nil
     error("sidekick-ultra: invalid config: " .. err.msg, 0)
   end
   current = cfg
