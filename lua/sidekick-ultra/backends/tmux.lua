@@ -39,7 +39,7 @@ local START_FORMAT = "#{pane_id}\t#{pane_pid}"
 ---Stderr first lines tmux prints when no server answers: ECONNREFUSED and a missing socket.
 local NO_SERVER = { "^no server running", "^error connecting to .* %(No such file or directory%)$" }
 
----@param err sidekick_ultra.ExecError
+---@param err sidekick_ultra.Error
 ---@return boolean
 local function no_server(err)
   for _, pattern in ipairs(NO_SERVER) do
@@ -103,7 +103,7 @@ end
 ---@param args string[]
 ---@param opts? sidekick_ultra.ExecOpts
 ---@return sidekick_ultra.ExecResult? result
----@return sidekick_ultra.ExecError? err
+---@return sidekick_ultra.Error? err
 local function run(args, opts)
   return exec.check(argv_of(args), opts)
 end

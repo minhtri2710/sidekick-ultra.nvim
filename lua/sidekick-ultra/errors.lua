@@ -19,6 +19,8 @@
 ---@field id sidekick_ultra.ErrorId
 ---@field msg string human message; code classifies on `id` and the error's data, never on this
 ---@field code? integer exit code, for `backend_error` and `status_unreadable`
+---@field stderr? string the first stderr line of a command that ran and failed (set by `exec`)
+---@field empty? true the command exited 0 and printed nothing where JSON was expected (set by `exec.json`)
 
 local M = {}
 

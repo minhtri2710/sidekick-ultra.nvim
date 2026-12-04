@@ -77,7 +77,7 @@ end
 ---exited panes are dropped.
 ---@param session string
 ---@return table[]? panes
----@return sidekick_ultra.ExecError? err `empty` when zellij exited 0 and printed nothing
+---@return sidekick_ultra.Error? err `empty` when zellij exited 0 and printed nothing
 local function panes_of(session)
   local decoded, err = exec.json(command(session, "action", "list-panes", "--all", "--json", "--command", "--state"))
   if err then
@@ -103,7 +103,7 @@ local function panes_of(session)
   return ret
 end
 
----@param err sidekick_ultra.ExecError
+---@param err sidekick_ultra.Error
 ---@return boolean
 local function session_gone(err)
   return err.code == 1 and err.stderr:find("Session '", 1, true) ~= nil and err.stderr:find("not found", 1, true) ~= nil

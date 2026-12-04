@@ -58,7 +58,7 @@ local START_TIMEOUT_MS = 30000
 
 ---The `error.code` of the error envelope `{id, error = {code, message}}` that a failed herdr command prints on
 ---stderr and exits 1 (`print_response`, src/cli.rs:745-749). nil when `err` has no stderr line or it is no envelope.
----@param err sidekick_ultra.ExecError
+---@param err sidekick_ultra.Error
 ---@return string? code
 local function envelope_code(err)
   local ok, decoded = exec.decode(err.stderr or "")
