@@ -34,16 +34,17 @@ end
 
 local EXECUTABLE_EXT = { bat = true, cmd = true, com = true, exe = true }
 
----A program name without its Windows executable extension (`claude.exe`, `claude.CMD`), which names the same program
----there. Elsewhere the extension is part of the name.
+---A program name as Windows compares it: in lower case and without its executable extension (`Claude.exe`,
+---`claude.CMD`), which name the same program there. Elsewhere case and extension are part of the name.
 ---@param name string
 ---@return string
 local function stem(name)
   if not exec.WINDOWS then
     return name
   end
+  name = name:lower()
   local base, ext = name:match("^(.+)%.(%w+)$")
-  return base and EXECUTABLE_EXT[ext:lower()] and base or name
+  return base and EXECUTABLE_EXT[ext] and base or name
 end
 
 ---The program by its whole name: a send goes to whatever passes, so `claude-helper` or `my-claude` is not `claude`.

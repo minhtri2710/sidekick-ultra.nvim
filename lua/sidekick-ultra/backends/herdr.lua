@@ -1,12 +1,14 @@
 ---The herdr backend: sessions are herdr panes whose detected agent kind is a configured tool. nvim talks to the
 ---server it runs under (`HERDR_SOCKET_PATH` is inherited); no command passes `--session`, `--remote` or `--machine`.
 ---Only pids, names, ids, cwds, states and a foreground process's argv0 are read from herdr's answers, plus, for a
----`cmd.exe /c <file>.cmd` front (an npm shim on Windows), its `/c` switch and that file's name; other argv words,
----cmdline and environment never are.
+---`cmd.exe /c <file>.cmd` front (an npm shim on Windows), its `/c` switch and that file's name, and for a node or
+---python front, its flags up to the script word and that word's name (procname); other argv words, cmdline and
+---environment never are.
 local contract = require("sidekick-ultra.backend")
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
+local procname = require("sidekick-ultra.procname")
 
 local M = { name = "herdr" }
 
@@ -236,10 +238,12 @@ end
 ---herdr shows an npm-installed tool (claude.cmd, codex.cmd) as that cmd.exe, its /c word unquoted with the tool's
 ---arguments after the file. The file is the word's first word: up to its closing quote when quoted, else up to the
 ---first whitespace, and it must end in `.cmd` (an unquoted path with a space is not taken: it cannot be told from a
----program and its argument). Nothing after it, and no later argv word, is read. Only while cmd has a live child
----(its children read, a failed read counting as none) does it run the tool: once the tool exits (Ctrl+C),
----cmd waits at "Terminate batch job (Y/N)?" with the same argv, and text sent then reaches the pane's shell. `/k` is
----not taken (cmd stays at its prompt once the shim ends), nor are other switches before `/c` (`/d /s /c`).
+---program and its argument). Nothing after it, and no later argv word, is read. Only while cmd has a live child that
+---the shim runs, `node.exe` or `<name>.exe` (its children read, a failed read counting as none), does it run the tool:
+---once the tool exits (Ctrl+C), cmd waits at "Terminate batch job (Y/N)?" with the same argv, and text sent then
+---reaches the pane's shell. Windows keeps a dead parent's pid in its children's records, and reuses pids, so a child of
+---another name may be a stray that only looks like cmd's. `/k` is not taken (cmd stays at its prompt once the shim
+---ends), nor are other switches before `/c` (`/d /s /c`).
 ---@param process table a foreground entry, its pid visible to nvim
 ---@return string? name
 local function cmd_shim(process)
@@ -258,12 +262,22 @@ local function cmd_shim(process)
   if not file then
     return nil
   end
-  local read, children = pcall(vim.api.nvim_get_proc_children, process.pid)
-  if not read or type(children) ~= "table" or #children == 0 then
+  local name = file:match("([^/\\]+)%.%a+$")
+  if not name then
     return nil
   end
-  local name = file:match("([^/\\]+)%.%a+$")
-  return name and name:lower()
+  name = name:lower()
+  local read, children = pcall(vim.api.nvim_get_proc_children, process.pid)
+  if not read or type(children) ~= "table" then
+    return nil
+  end
+  for _, child in ipairs(children) do
+    local child_name = proc.name(child)
+    child_name = child_name and child_name:lower()
+    if child_name == "node.exe" or child_name == name .. ".exe" then
+      return name
+    end
+  end
 end
 
 ---Whether `tool` is the program in front of the pane. The recorded pid cannot say: for a pane `start` made it is the
@@ -302,7 +316,15 @@ local function tool_in_front(pane_id, tool)
       table.insert(words, word)
     end
   end
-  local matched, tool_err = proc.tool_of({ [tool.name] = tool }, process.pid, words)
+  -- herdr reports argv as words, so a script path with a space is one word; Windows has no ps to read it otherwise.
+  local argv = process.argv
+  local script = type(argv) == "table"
+      and vim.iter(argv):all(function(word)
+        return type(word) == "string"
+      end)
+      and procname.script(argv)
+    or nil
+  local matched, tool_err = proc.tool_of({ [tool.name] = tool }, process.pid, words, script)
   if tool_err then
     return nil, nil, tool_err
   end

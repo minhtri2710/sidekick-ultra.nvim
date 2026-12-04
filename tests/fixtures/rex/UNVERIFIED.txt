@@ -34,8 +34,9 @@ Verified live:
 Still unverified:
   `script` for a python script file and for code
                            only a node script (reported) and `python3 -m` (not reported) were seen. That rex reports
-                           `python3 /x/bin/aider` as `script` and reports none for `-e`/`-c` code is pinned by
-                           rex_spec only.
+                           `python3 /x/bin/aider` as `script` is assumed; rex_spec pins only how the backend reads such
+                           a script. That rex reports none for `-e`/`-c` code is assumed and pinned by no row: the
+                           `-e`/`-c` rows give no script and pin how the backend reads the ps line.
   rediscovery of a two-block layer
                            the shape was seen live; discovery over it is pinned by the spec only.
   status_working/blocked/blocked_other.json

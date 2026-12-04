@@ -58,6 +58,15 @@ describe("tools", function()
   end)
 
   describe("process match", function()
+    local windows
+    before_each(function()
+      -- A name matches differently on Windows: a row sets exec.WINDOWS to take Windows's rule.
+      windows, exec.WINDOWS = exec.WINDOWS, false
+    end)
+    after_each(function()
+      exec.WINDOWS = windows
+    end)
+
     -- A send goes to whatever runs in the pane once it passes this test, so a near name is a different program.
     it("matches the whole program name, not a word of it", function()
       expect.equality(matches("claude", "claude"), true)
@@ -74,14 +83,11 @@ describe("tools", function()
     end)
 
     -- On Windows an executable extension names the same program; elsewhere it is part of the name.
-    it("drops an executable extension, in any case, on either side, on Windows only", function()
-      local windows = exec.WINDOWS
-      MiniTest.finally(function()
-        exec.WINDOWS = windows
-      end)
+    -- Windows names ignore case: Claude.exe is claude, and a shim MyTool.cmd runs mytool (herdr lowercases it).
+    it("drops an executable extension and ignores case, on either side, on Windows only", function()
       for _, on in ipairs({ true, false }) do
         exec.WINDOWS = on
-        tools.setup({ review = { cmd = { "review.cmd" } } })
+        tools.setup({ review = { cmd = { "review.cmd" } }, mine = { cmd = { "MyTool.cmd" } } })
         expect.equality({
           on,
           matches("claude", "claude.exe"),
@@ -92,7 +98,12 @@ describe("tools", function()
           matches("review", "review.cmd"),
           matches("review", "review.exe"),
           matches("review", "review"),
-        }, { on, on, on, on, false, false, true, on, on })
+          matches("claude", "Claude.exe"),
+          matches("claude", "CLAUDE"),
+          matches("mine", "mytool"),
+          matches("mine", "MYTOOL.EXE"),
+          matches("mine", "MyTool.cmd"),
+        }, { on, on, on, on, false, false, true, on, on, on, on, on, on, true })
       end
     end)
 

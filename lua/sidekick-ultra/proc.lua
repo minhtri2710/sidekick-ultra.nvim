@@ -126,8 +126,9 @@ end
 ---@param words string[] names of the process, in the order the backend gives them (rex gives argv0 before its `name`,
 ---   because rex's `name` for Claude Code is its version, the name of the executable its `claude` symlink points to,
 ---   while its argv0 is "claude")
----@param script? string the path of the script the interpreter runs, when the backend reports one (rex); without
----   one it is read from the command line with one `ps` call, which Windows does not have: there it is not found
+---@param script? string the path of the script the interpreter runs, when the backend reports one (rex's script,
+---   herdr's argv); without one it is read from the command line with one `ps` call, which Windows does not have:
+---   there it is not found
 ---@return string? tool_name
 ---@return sidekick_ultra.Error? err a failing ps or `is_proc`
 function M.tool_of(configured, pid, words, script)
