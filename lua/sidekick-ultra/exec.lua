@@ -166,7 +166,8 @@ function M.env_pairs(vars)
   end, keys)
 end
 
----Whether nvim runs on Windows, read once. Specs set it to reach the other platform's path.
+---Whether nvim runs on Windows, read once: the one platform flag the plugin reads. Specs set it to reach the other
+---platform's path.
 M.WINDOWS = vim.fn.has("win32") == 1
 
 ---The words that put `vars` in front of a command: `/usr/bin/env K=V ...`, nothing when `vars` is empty. For a CLI that

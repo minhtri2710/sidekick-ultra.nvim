@@ -1,6 +1,7 @@
 -- The fixtures in tests/fixtures/tmux follow the shapes a tmux 3.8 probe printed in D8. What is still unverified is
 -- listed in UNVERIFIED.txt there. Every tmux call goes through the exec seam; no spec runs tmux.
 local errors = require("sidekick-ultra.errors")
+local exec = require("sidekick-ultra.exec")
 local fake = require("tests.helpers.fake")
 local helper = require("tests.helpers.backend")
 local notify = require("tests.helpers.notify")
@@ -9,7 +10,6 @@ local tmux = require("sidekick-ultra.backends.tmux")
 local tools = require("sidekick-ultra.tools")
 
 local expect = MiniTest.expect
-local WINDOWS = vim.fn.has("win32") == 1
 local SECRET = helper.SECRET
 local fixture = helper.fixtures("tmux", ".txt")
 
@@ -537,14 +537,20 @@ describe("tmux backend", function()
   describe("interpreters", function()
     local PANES = "list_panes"
     local PS = { "ps", "-ww", "-o", "args=", "-p", "58100" }
+    local windows
 
     before_each(function()
+      -- ps is stubbed, so these rows run on every platform; a row sets exec.WINDOWS to take Windows's path.
+      windows, exec.WINDOWS = exec.WINDOWS, false
       fake.reset({
         claude = { cmd = fake.INSTALLED },
         gemini = { cmd = fake.INSTALLED },
         aider = { cmd = fake.INSTALLED },
         qwen = { cmd = fake.INSTALLED },
       }, { tmux = { enabled = false } })
+    end)
+    after_each(function()
+      exec.WINDOWS = windows
     end)
 
     ---The `args=` answer per pid, or one answer for every pid (see ps_answers). The foreground check always passes:
@@ -574,22 +580,20 @@ describe("tmux backend", function()
     end
 
     -- Windows has no ps, so a script is never read there; proc_spec pins that once.
-    if WINDOWS then
-      it("reads no script on Windows and still finds a tool below the interpreter", function()
-        rec = record({ ["list-panes"] = fixture(PANES), ps = ps_route("node /x/bin/gemini\n") })
-        use_procs({ [58100] = { name = "node", kids = { 1 } }, [1] = { name = "claude" } })
-        local list, err = tmux.list(tools.all())
-        expect.equality(err, nil)
-        expect.equality({ #list, list[1].tool, list[1].pid }, { 1, "claude", 1 })
-        expect.equality(
-          vim.tbl_filter(function(argv)
-            return argv[4] == "args="
-          end, rec.argvs()),
-          {}
-        )
-      end)
-      return
-    end
+    it("reads no script on Windows and still finds a tool below the interpreter", function()
+      exec.WINDOWS = true
+      rec = record({ ["list-panes"] = fixture(PANES), ps = ps_route("node /x/bin/gemini\n") })
+      use_procs({ [58100] = { name = "node", kids = { 1 } }, [1] = { name = "claude" } })
+      local list, err = tmux.list(tools.all())
+      expect.equality(err, nil)
+      expect.equality({ #list, list[1].tool, list[1].pid }, { 1, "claude", 1 })
+      expect.equality(
+        vim.tbl_filter(function(argv)
+          return argv[4] == "args="
+        end, rec.argvs()),
+        {}
+      )
+    end)
 
     it("finds a node tool by its script name, with one ps call, and records the interpreter's process", function()
       local list = discover("node", "/opt/homebrew/bin/node /x/bin/gemini --flag value")
