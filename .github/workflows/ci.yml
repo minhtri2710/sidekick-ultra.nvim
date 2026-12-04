@@ -46,6 +46,29 @@ jobs:
             sha_0_12_6: 1dbd148222b051ba6c307c4d17a318ed083df018a4f6a5a0ce46955ffc9ab87b
             sha_0_11_2: e14c092d91f81ec5f1d533baae2b20730e93316eb4aafec0d2d00f0e0193d39e
     runs-on: ${{ matrix.os }}
+    # Every mux variable the harness clears is set here, so a run proves the clearing (harness_spec).
+    env:
+      HERDR_ENV: sku-ci-leak
+      HERDR_PANE_ID: sku-ci-leak
+      HERDR_TAB_ID: sku-ci-leak
+      HERDR_WORKSPACE_ID: sku-ci-leak
+      HERDR_SESSION: sku-ci-leak
+      HERDR_SOCKET_PATH: sku-ci-leak
+      HERDR_CLIENT_SOCKET_PATH: sku-ci-leak
+      HERDR_BIN_PATH: sku-ci-leak
+      HERDR_CONFIG_PATH: sku-ci-leak
+      REX_SERVER: sku-ci-leak
+      REX_BLOCK: sku-ci-leak
+      REX_BIN_DIR: sku-ci-leak
+      REX_CLIENT: sku-ci-leak
+      TERM_PROGRAM: sku-ci-leak
+      TMUX: sku-ci-leak
+      TMUX_PANE: sku-ci-leak
+      TMUX_TMPDIR: sku-ci-leak
+      ZELLIJ: sku-ci-leak
+      ZELLIJ_PANE_ID: sku-ci-leak
+      ZELLIJ_SESSION_NAME: sku-ci-leak
+      ZELLIJ_SOCKET_DIR: sku-ci-leak
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,6 +91,29 @@ jobs:
   test-windows:
     name: test (windows-latest)
     runs-on: windows-latest
+    # Every mux variable the harness clears is set here, so a run proves the clearing (harness_spec).
+    env:
+      HERDR_ENV: sku-ci-leak
+      HERDR_PANE_ID: sku-ci-leak
+      HERDR_TAB_ID: sku-ci-leak
+      HERDR_WORKSPACE_ID: sku-ci-leak
+      HERDR_SESSION: sku-ci-leak
+      HERDR_SOCKET_PATH: sku-ci-leak
+      HERDR_CLIENT_SOCKET_PATH: sku-ci-leak
+      HERDR_BIN_PATH: sku-ci-leak
+      HERDR_CONFIG_PATH: sku-ci-leak
+      REX_SERVER: sku-ci-leak
+      REX_BLOCK: sku-ci-leak
+      REX_BIN_DIR: sku-ci-leak
+      REX_CLIENT: sku-ci-leak
+      TERM_PROGRAM: sku-ci-leak
+      TMUX: sku-ci-leak
+      TMUX_PANE: sku-ci-leak
+      TMUX_TMPDIR: sku-ci-leak
+      ZELLIJ: sku-ci-leak
+      ZELLIJ_PANE_ID: sku-ci-leak
+      ZELLIJ_SESSION_NAME: sku-ci-leak
+      ZELLIJ_SOCKET_DIR: sku-ci-leak
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
