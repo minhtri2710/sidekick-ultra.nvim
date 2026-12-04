@@ -2,6 +2,8 @@
 ---node or python script runs as its interpreter (`node /opt/bin/gemini ...`), so the script's name stands for it. Only
 ---the script word is read.
 
+local exec = require("sidekick-ultra.exec")
+
 local M = {}
 
 ---@param list string[]
@@ -111,9 +113,12 @@ local NODE_EVAL_FLAGS = set({ "-e", "--eval", "-p", "--print", "--run", "-" })
 ---in `python3 --help` (3.9.6).
 local PYTHON_VALUE_FLAGS = set({ "-W", "-X", "--check-hash-based-pycs" })
 
----@param program string basename of the program
+---@param program string basename of the program; on Windows, where names ignore case, `node.exe` is `node`
 ---@return "node"|"python"? family
 local function family(program)
+  if exec.WINDOWS then
+    program = program:lower():gsub("%.exe$", "")
+  end
   if program == "node" or program == "nodejs" or program == "bun" then
     return "node"
   end
@@ -158,13 +163,13 @@ local function node_eval(word)
 end
 
 ---@param words string[] the words after the interpreter
----@return string? name
+---@return string? script
 local function node_script(words)
   local i = 1
   while words[i] do
     local word = words[i]
     if word == "--" then
-      return words[i + 1] and M.script_name(words[i + 1])
+      return words[i + 1]
     elseif node_eval(word) then
       return nil
     elseif NODE_VALUE_FLAGS[word] then
@@ -172,7 +177,7 @@ local function node_script(words)
     elseif word:sub(1, 1) == "-" then
       i = i + 1
     else
-      return M.script_name(word)
+      return word
     end
   end
 end
@@ -206,21 +211,40 @@ end
 
 ---The script, or the module of `-m`, after the flags of a python command line.
 ---@param words string[]
----@return string? name
+---@return string? script
 local function python_script(words)
   local i = 1
   while words[i] do
     local word = words[i]
     if word == "--" then
-      return words[i + 1] and M.script_name(words[i + 1])
+      return words[i + 1]
     elseif python_eval(word) then
       return nil
     elseif word:sub(1, 1) == "-" then
       i = i + python_flag_words(word)
     else
-      return M.script_name(word)
+      return word
     end
   end
+end
+
+---The script word an interpreter's argv runs, for a backend that reports argv as words (herdr): "" when it runs none
+---(an eval, `-c`, or no word). nil when `argv[1]` is no interpreter.
+---@param argv string[]
+---@return string? script
+function M.script(argv)
+  local kind = type(argv[1]) == "string" and family(vim.fs.basename(argv[1]))
+  if not kind then
+    return nil
+  end
+  local rest = vim.list_slice(argv, 2)
+  local script
+  if kind == "node" then
+    script = node_script(rest)
+  else
+    script = python_script(rest)
+  end
+  return script or ""
 end
 
 ---What a command line runs: the script name when its first word is an interpreter ("" when it runs no script: an
@@ -235,19 +259,11 @@ function M.program(line)
   if #words == 0 then
     return nil
   end
-  local program = vim.fs.basename(words[1])
-  local kind = family(program)
-  if not kind then
-    return program
+  local script = M.script(words)
+  if not script then
+    return vim.fs.basename(words[1])
   end
-  local rest = vim.list_slice(words, 2)
-  local name
-  if kind == "node" then
-    name = node_script(rest)
-  else
-    name = python_script(rest)
-  end
-  return name or ""
+  return M.script_name(script) or ""
 end
 
 return M
