@@ -6,7 +6,11 @@ local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
 
----@type sidekick_ultra.Backend
+---@class sidekick_ultra.RexSession: sidekick_ultra.Session
+---@field session_id string
+---@field block_id string
+
+---@class sidekick_ultra.RexBackend: sidekick_ultra.Backend
 local M = { name = "rex" }
 
 ---Where the Rex app keeps its CLI.
@@ -364,7 +368,7 @@ end
 
 ---Whether a `blocked` program-status record is owned by the session's foreground pid. Firstmate also accepts records
 ---owned by an ancestor of the foreground; v1 records only the foreground pid.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.RexSession
 ---@return boolean? blocked
 ---@return sidekick_ultra.Error? err
 local function is_blocked(session)
@@ -390,7 +394,7 @@ local function is_blocked(session)
   return blocked
 end
 
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.RexSession
 ---@param text string
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
@@ -402,7 +406,7 @@ function M.send(session, text)
   return exec.check(command("send", "-s", session.session_id, "-b", session.block_id, "--", text))
 end
 
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.RexSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.submit(session)
@@ -410,7 +414,7 @@ function M.submit(session)
 end
 
 ---`rex focus` takes a block or window as its target (help text of the installed binary).
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.RexSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.focus(session)

@@ -10,6 +10,10 @@ local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
 local procname = require("sidekick-ultra.procname")
 
+---@class sidekick_ultra.HerdrSession: sidekick_ultra.Session
+---@field pane_id string
+
+---@class sidekick_ultra.HerdrBackend: sidekick_ultra.Backend
 local M = { name = "herdr" }
 
 ---The `agent_status` values herdr reports. They are the source of `sidekick_ultra.AgentState` (backend.lua), which
@@ -412,7 +416,7 @@ end
 
 ---Whether the pane's agent is blocked, read fresh. A failed read, or an `agent_status` that is not a known state, is an
 ---error.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.HerdrSession
 ---@return boolean? blocked
 ---@return sidekick_ultra.Error? err
 local function is_blocked(session)
@@ -428,7 +432,7 @@ end
 
 -- ponytail: the text is one argv element, so it is bounded by the OS argument limit (about 1 MiB on macOS);
 -- herdr's CLI has no stdin form, so chunk the text here if that ever matters.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.HerdrSession
 ---@param text string
 ---@param tool sidekick_ultra.Tool
 ---@return sidekick_ultra.ExecResult? ok
@@ -458,7 +462,7 @@ end
 
 -- No foreground check, as on tmux: `deliver` stops on a refused send, so Enter never follows one, and no pre-send check
 -- can catch a tool that exits while the sent text is still unread.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.HerdrSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.submit(session)
@@ -466,7 +470,7 @@ function M.submit(session)
 end
 
 ---`agent focus`, not `pane focus`: the latter focuses a neighbor and needs a direction.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.HerdrSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.focus(session)
