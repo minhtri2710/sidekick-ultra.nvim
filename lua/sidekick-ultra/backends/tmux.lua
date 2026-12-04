@@ -16,7 +16,11 @@ local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
 
----@type sidekick_ultra.Backend
+---@class sidekick_ultra.TmuxSession: sidekick_ultra.Session
+---@field pane string
+---@field tmux_session? string set for a listed pane only
+
+---@class sidekick_ultra.TmuxBackend: sidekick_ultra.Backend
 local M = { name = "tmux" }
 
 ---Fields of the `list-panes` rows, tab separated (the separator is a real tab: tmux passes it through). The working
@@ -35,7 +39,7 @@ local START_FORMAT = "#{pane_id}\t#{pane_pid}"
 ---Stderr first lines tmux prints when no server answers: ECONNREFUSED and a missing socket.
 local NO_SERVER = { "^no server running", "^error connecting to .* %(No such file or directory%)$" }
 
----@param err sidekick_ultra.ExecError
+---@param err sidekick_ultra.Error
 ---@return boolean
 local function no_server(err)
   for _, pattern in ipairs(NO_SERVER) do
@@ -99,7 +103,7 @@ end
 ---@param args string[]
 ---@param opts? sidekick_ultra.ExecOpts
 ---@return sidekick_ultra.ExecResult? result
----@return sidekick_ultra.ExecError? err
+---@return sidekick_ultra.Error? err
 local function run(args, opts)
   return exec.check(argv_of(args), opts)
 end
@@ -161,6 +165,7 @@ end
 function M.list(configured)
   local res, err = run({ "list-panes", "-a", "-F", LIST_FORMAT })
   if not res then
+    ---@cast err -nil
     if no_server(err) then
       return {}
     end
@@ -185,6 +190,8 @@ function M.list(configured)
         return nil, find_err
       end
       if name then
+        ---@cast pid -nil
+        ---@cast proc_name -nil
         local ucomm, ucomm_err = proc.ucomm(pid)
         if ucomm_err then
           return nil, ucomm_err
@@ -228,6 +235,7 @@ local function started_session(tool, opts, pane, root)
     end
     pid = root
   end
+  ---@cast proc_name -nil
   return session_of(tool.name, pane, opts.cwd, pid, proc_name)
 end
 
@@ -311,7 +319,7 @@ end
 ---passes the registry's liveness check. Text pasted then would reach the shell, which runs it. So before a send the
 ---session's pid must still be the pane's foreground program (the rule `list` applies): one `display-message` and one
 ---`ps`.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.TmuxSession
 ---@return true? ok
 ---@return sidekick_ultra.Error? err
 local function require_foreground(session)
@@ -343,7 +351,7 @@ end
 ---Raw text through a named paste buffer: `-r` keeps LF as LF, so no Enter is sent, `-S` stops tmux from passing the
 ---buffer through vis(3) (the default since tmux 3.7, which would turn an ESC byte into the text `\033`), and `-d`
 ---deletes the buffer.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.TmuxSession
 ---@param text string
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
@@ -372,7 +380,7 @@ function M.send(session, text)
 end
 
 ---No foreground check: an Enter alone into a shell runs nothing new (the text it would run was refused by `send`).
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.TmuxSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.submit(session)
@@ -385,7 +393,7 @@ end
 
 ---`select-window ; select-pane` is server-side and needs no client. When nvim runs inside tmux and the pane is in
 ---another session, `switch-client` moves the client too; nvim's own session name is one `display-message` call.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.TmuxSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.focus(session)

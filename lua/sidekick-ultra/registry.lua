@@ -43,7 +43,9 @@ end
 function M.is_running(session)
   local is_running = M.backend(session.backend).is_running
   if is_running then
-    return is_running(session, tools.get(session.tool))
+    -- An attached session's tool is configured: setup() replaces the tools, then detaches every session before any
+    -- liveness check can run.
+    return is_running(session, tools.get(session.tool) --[[@as sidekick_ultra.Tool]])
   end
   return proc.name(session.pid) == session.proc_name
 end
@@ -118,6 +120,7 @@ function M.discover()
         end
       end
     else
+      ---@cast err -nil
       failed[backend.name] = true
       errors.notify(err)
     end

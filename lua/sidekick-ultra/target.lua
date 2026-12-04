@@ -17,6 +17,10 @@ local M = {}
 ---@field cwd boolean the session runs in nvim's cwd (always true for a not-started tool)
 ---@field backend? string
 
+---The state of a session: what an action acts on.
+---@class sidekick_ultra.Target: sidekick_ultra.State
+---@field session sidekick_ultra.Session
+
 ---All fields optional; they combine with AND.
 ---@class sidekick_ultra.Filter
 ---@field name? string tool name
@@ -35,7 +39,7 @@ end
 
 ---@param session sidekick_ultra.Session
 ---@param attached boolean
----@return sidekick_ultra.State
+---@return sidekick_ultra.Target
 local function session_state(session, attached)
   return {
     name = session.tool,
@@ -218,14 +222,15 @@ end
 ---session must still be attached, as a `setup` that ran while the picker was open detaches them. Reports the reason
 ---when it fails.
 ---@param state sidekick_ultra.State an attached session's state
----@return sidekick_ultra.State? current nil when `state` is no longer current
+---@return sidekick_ultra.Target? current nil when `state` is no longer current
 function M.current(state)
   local fresh = refreshed(state)
   if fresh and not is_attached(state.session.id) then
     no_match()
     return nil
   end
-  return fresh
+  -- `state` has a session, so `refreshed` returns its session state.
+  return fresh --[[@as sidekick_ultra.Target?]]
 end
 
 ---Attach the chosen state, starting its tool first when it has no session. A state that is not `refreshed` is refused
@@ -256,6 +261,7 @@ function M.attach_state(state)
     local err
     session, err = registry.start(current.tool)
     if not session then
+      ---@cast err -nil
       errors.notify(err)
       return nil
     end
@@ -269,7 +275,7 @@ end
 
 ---Pick one of the attached `matching` states (the only one without UI) and pass its current state to `cb`.
 ---@param matching sidekick_ultra.State[]
----@param cb fun(state: sidekick_ultra.State)
+---@param cb fun(state: sidekick_ultra.Target)
 local function pick_attached(matching, cb)
   M.pick(matching, { auto = true }, function(state)
     local current = M.current(state)
@@ -283,7 +289,7 @@ end
 ---or with no attached match a pick over every matching state, attached and started here.
 ---`cb` also gets `started`: true when this call started the tool of the state it passes.
 ---@param filter? sidekick_ultra.Filter
----@param cb fun(state: sidekick_ultra.State, started?: boolean)
+---@param cb fun(state: sidekick_ultra.Target, started?: boolean)
 function M.with_target(filter, cb)
   local matching = attached_states(filter)
   if #matching > 0 then

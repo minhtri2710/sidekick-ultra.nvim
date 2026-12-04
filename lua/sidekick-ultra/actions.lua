@@ -69,7 +69,7 @@ local function call(session, method, ...)
   return true
 end
 
----@param state sidekick_ultra.State the target
+---@param state sidekick_ultra.Target
 ---@param segments (string|sidekick_ultra.Location)[]
 ---@param submit? boolean
 ---@return boolean delivered every step was accepted

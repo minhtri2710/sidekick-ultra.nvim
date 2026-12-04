@@ -158,15 +158,16 @@ function M.complete(arglead, cmdline, cursorpos)
     return {}
   end
   local list = vim.split(rest, "%s+")
+  local keys = keys_of(list[1])
   local ret = {}
   if #list == 1 then
     ret = sub_names()
-  elseif keys_of(list[1]) then
+  elseif keys then
     local used = {}
     for i = 2, #list - 1 do
       used[list[i]:match("^([%w_]+)=") or ""] = true
     end
-    for key in pairs(keys_of(list[1])) do
+    for key in pairs(keys) do
       if not used[key] then
         table.insert(ret, key .. "=")
       end

@@ -8,7 +8,11 @@ local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
 local procname = require("sidekick-ultra.procname")
 
----@type sidekick_ultra.Backend
+---@class sidekick_ultra.ZellijSession: sidekick_ultra.Session
+---@field zellij_session string
+---@field pane string `terminal_<N>`
+
+---@class sidekick_ultra.ZellijBackend: sidekick_ultra.Backend
 local M = { name = "zellij" }
 
 -- `start` waits for the new pane to show the tool as its program (the env wrapper and a shell show first): no new
@@ -73,7 +77,7 @@ end
 ---exited panes are dropped.
 ---@param session string
 ---@return table[]? panes
----@return sidekick_ultra.ExecError? err `empty` when zellij exited 0 and printed nothing
+---@return sidekick_ultra.Error? err `empty` when zellij exited 0 and printed nothing
 local function panes_of(session)
   local decoded, err = exec.json(command(session, "action", "list-panes", "--all", "--json", "--command", "--state"))
   if err then
@@ -99,7 +103,7 @@ local function panes_of(session)
   return ret
 end
 
----@param err sidekick_ultra.ExecError
+---@param err sidekick_ultra.Error
 ---@return boolean
 local function session_gone(err)
   return err.code == 1 and err.stderr:find("Session '", 1, true) ~= nil and err.stderr:find("not found", 1, true) ~= nil
@@ -137,6 +141,7 @@ end
 local function session_names()
   local res, err = exec.check(command(nil, "list-sessions", "-n", "-s"))
   if not res then
+    ---@cast err -nil
     if (err.stderr or ""):find("No active zellij sessions", 1, true) then
       return {}
     end
@@ -167,6 +172,7 @@ function M.list(configured)
   for _, session in ipairs(sessions) do
     local panes, panes_err = panes_of(session)
     if not panes then
+      ---@cast panes_err -nil
       -- A session that vanished since list-sessions (or that can only be resurrected) has no panes to list.
       if not session_gone(panes_err) then
         return nil, panes_err
@@ -194,13 +200,14 @@ function M.list(configured)
 end
 
 ---Whether the session's pane exists, has not exited, and its current program still satisfies the tool's `is_proc`.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.ZellijSession
 ---@param tool sidekick_ultra.Tool
 ---@return boolean? alive nil when it could not be told
 ---@return sidekick_ultra.Error? err
 local function alive(session, tool)
   local panes, err = panes_of(session.zellij_session)
   if not panes then
+    ---@cast err -nil
     if session_gone(err) then
       return false
     end
@@ -223,7 +230,7 @@ end
 ---A failing CLI call or `is_proc` is not an answer: the session stays attached (a false here detaches it silently), as
 ---`registry.discover` keeps the attached sessions of a backend that fails. The send guard, which shares `alive`, still
 ---refuses on an error.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.ZellijSession
 ---@param tool sidekick_ultra.Tool
 ---@return boolean
 function M.is_running(session, tool)
@@ -242,6 +249,7 @@ local function started_session(tool, session, id)
   while true do
     local panes, panes_err = panes_of(session)
     if not panes then
+      ---@cast panes_err -nil
       if not panes_err.empty then
         return nil, panes_err
       end
@@ -336,7 +344,7 @@ function M.start(tool, opts)
 end
 
 ---`write-chars` to a missing pane exits 0 and drops the text (probe P-Z7), so check the pane first.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.ZellijSession
 ---@param text string
 ---@param tool sidekick_ultra.Tool
 ---@return sidekick_ultra.ExecResult? ok
@@ -356,14 +364,14 @@ function M.send(session, text, tool)
   return run(session.zellij_session, "action", "write-chars", "--pane-id", session.pane, "--", text)
 end
 
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.ZellijSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.submit(session)
   return run(session.zellij_session, "action", "send-keys", "--pane-id", session.pane, "Enter")
 end
 
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.ZellijSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.focus(session)

@@ -199,7 +199,11 @@ end
 function M.format(segments, style, cwd)
   local out = {}
   for i, segment in ipairs(segments) do
-    out[i] = type(segment) == "string" and segment or M.text(segment, style, cwd)
+    if type(segment) == "string" then
+      out[i] = segment
+    else
+      out[i] = M.text(segment, style, cwd)
+    end
   end
   return (
     table.concat(out):gsub("[%z\1-\8\11-\31\127]", function(c)

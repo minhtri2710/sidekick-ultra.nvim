@@ -29,7 +29,20 @@ jobs:
           unzip -q -d "$RUNNER_TEMP/bin" "$RUNNER_TEMP/selene.zip"
           chmod +x "$RUNNER_TEMP/bin/stylua" "$RUNNER_TEMP/bin/selene"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: make fmt lint
+      - name: Install lua-language-server 3.19.2 and the Neovim 0.12.6 runtime
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/luals.tar.gz" https://github.com/LuaLS/lua-language-server/releases/download/3.19.2/lua-language-server-3.19.2-linux-x64.tar.gz
+          curl -fsSLo "$RUNNER_TEMP/nvim.tar.gz" https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-linux-x86_64.tar.gz
+          shasum -a 256 -c <<EOF
+          93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947  $RUNNER_TEMP/luals.tar.gz
+          474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87  $RUNNER_TEMP/nvim.tar.gz
+          EOF
+          mkdir -p "$RUNNER_TEMP/luals"
+          tar -xzf "$RUNNER_TEMP/luals.tar.gz" -C "$RUNNER_TEMP/luals"
+          tar -xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/luals/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+      - run: make fmt lint typecheck
 
   test:
     name: test (${{ matrix.os }})

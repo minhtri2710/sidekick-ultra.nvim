@@ -173,7 +173,9 @@ local function selected_text(snap)
     local from_line, to_line = lines[1], lines[#lines]
     local s1, s2 = start_dcol(from_line, sel.from[2]), start_dcol(to_line, sel.to[2])
     local e1, e2 = end_dcol(from_line, sel.from[2]), end_dcol(to_line, sel.to[2])
-    local d1, d2 = math.min(s1, s2), e1
+    local d1 = math.min(s1, s2)
+    ---@type integer?
+    local d2 = e1
     -- Like Vim: an exclusive selection drops the end mark's column only when that mark holds the right edge.
     if e2 > e1 then
       d2 = exclusive and s2 - 1 >= e1 and s2 - 1 or e2
@@ -280,8 +282,8 @@ end
 
 ---The name of a function or class node: its `name`, `identifier` or `field` child, else the first named child
 ---whose type mentions "identifier".
----@param node {field: fun(self, name: string): table[], named_child_count: fun(self): integer, named_child: fun(self, i: integer): table, type: fun(self): string}
----@param text_of fun(node: table): string
+---@param node TSNode
+---@param text_of fun(node: TSNode): string
 ---@return string?
 local function node_name(node, text_of)
   for _, field in ipairs({ "name", "identifier", "field" }) do
@@ -292,7 +294,7 @@ local function node_name(node, text_of)
   end
   for i = 0, node:named_child_count() - 1 do
     local child = node:named_child(i)
-    if child:type():find("identifier", 1, true) then
+    if child and child:type():find("identifier", 1, true) then
       return text_of(child)
     end
   end

@@ -25,7 +25,7 @@ M.default_prompts = {
   tests = "Can you write tests for {this}?",
 }
 for name in pairs(sources.builtin) do
-  M.default_prompts[name] = M.default_prompts[name] or "{" .. name .. "}"
+  M.default_prompts[name] = M.default_prompts[name] or ("{" .. name .. "}")
 end
 
 ---The first problem in a `prompts` entry, or nil.

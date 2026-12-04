@@ -10,6 +10,10 @@ local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
 local procname = require("sidekick-ultra.procname")
 
+---@class sidekick_ultra.HerdrSession: sidekick_ultra.Session
+---@field pane_id string
+
+---@class sidekick_ultra.HerdrBackend: sidekick_ultra.Backend
 local M = { name = "herdr" }
 
 ---The `agent_status` values herdr reports. They are the source of `sidekick_ultra.AgentState` (backend.lua), which
@@ -54,7 +58,7 @@ local START_TIMEOUT_MS = 30000
 
 ---The `error.code` of the error envelope `{id, error = {code, message}}` that a failed herdr command prints on
 ---stderr and exits 1 (`print_response`, src/cli.rs:745-749). nil when `err` has no stderr line or it is no envelope.
----@param err sidekick_ultra.ExecError
+---@param err sidekick_ultra.Error
 ---@return string? code
 local function envelope_code(err)
   local ok, decoded = exec.decode(err.stderr or "")
@@ -176,6 +180,7 @@ function M.list(tools)
   -- src/cli/server_not_running.rs) there are no panes.
   local panes, err = query({ "herdr", "pane", "list" }, "panes")
   if not panes then
+    ---@cast err -nil
     if envelope_code(err) == "server_not_running" then
       return {}
     end
@@ -228,10 +233,14 @@ end
 ---@return sidekick_ultra.Error? err
 local function start_agent(argv)
   local agent, err = query(argv, "agent", START_TIMEOUT_MS + exec.DEFAULT_TIMEOUT_MS)
-  if not agent and envelope_code(err) == "agent_not_ready" then
+  if agent then
+    return agent
+  end
+  ---@cast err -nil
+  if envelope_code(err) == "agent_not_ready" then
     return { agent_status = "blocked" }
   end
-  return agent, err
+  return nil, err
 end
 
 ---The tool name a Windows command shim stands for: `name` of argv `{cmd.exe, /c, "<dir>\name.cmd [args]", ...}`.
@@ -339,6 +348,7 @@ end
 local function close_failed(pane_id, err)
   local closed, close_err = exec.check({ "herdr", "pane", "close", pane_id })
   if not closed then
+    ---@cast close_err -nil
     err.msg = ("%s (closing the new pane %s also failed: %s)"):format(err.msg, pane_id, close_err.msg)
   end
   return nil, err
@@ -388,6 +398,7 @@ function M.start(tool, opts)
   end
   local agent, start_err = start_agent(start)
   if not agent then
+    ---@cast start_err -nil
     return close_failed(new_id, start_err)
   end
 
@@ -412,7 +423,7 @@ end
 
 ---Whether the pane's agent is blocked, read fresh. A failed read, or an `agent_status` that is not a known state, is an
 ---error.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.HerdrSession
 ---@return boolean? blocked
 ---@return sidekick_ultra.Error? err
 local function is_blocked(session)
@@ -428,7 +439,7 @@ end
 
 -- ponytail: the text is one argv element, so it is bounded by the OS argument limit (about 1 MiB on macOS);
 -- herdr's CLI has no stdin form, so chunk the text here if that ever matters.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.HerdrSession
 ---@param text string
 ---@param tool sidekick_ultra.Tool
 ---@return sidekick_ultra.ExecResult? ok
@@ -458,7 +469,7 @@ end
 
 -- No foreground check, as on tmux: `deliver` stops on a refused send, so Enter never follows one, and no pre-send check
 -- can catch a tool that exits while the sent text is still unread.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.HerdrSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.submit(session)
@@ -466,7 +477,7 @@ function M.submit(session)
 end
 
 ---`agent focus`, not `pane focus`: the latter focuses a neighbor and needs a direction.
----@param session sidekick_ultra.Session
+---@param session sidekick_ultra.HerdrSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.focus(session)

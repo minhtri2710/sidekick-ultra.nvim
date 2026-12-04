@@ -13,21 +13,17 @@ M.KILL_GRACE_MS = 1000
 ---@field timeout_ms? integer
 ---@field env? table<string, string> extra variables added to the inherited environment
 
----The `backend_error` of a command that ran and failed: `code` is its exit code and `stderr` the first line of its
----stderr, so a caller can classify the failure. A spawn failure, a timeout and invalid output carry neither `stderr`
----nor a failing exit code. `empty` is set by `json` when the command exited 0 and printed nothing.
----@class sidekick_ultra.ExecError: sidekick_ultra.Error
----@field stderr? string
----@field empty? true
-
 ---@class sidekick_ultra.ExecResult
 ---@field code integer
 ---@field stdout string
 ---@field stderr string
 
+---The `backend_error` of exec. A command that ran and failed sets `code` (its exit code) and `stderr` (the first line
+---of its stderr), so a caller can classify the failure; a spawn failure, a timeout and invalid output carry neither
+---`stderr` nor a failing exit code.
 ---@param msg string
 ---@param code? integer
----@return sidekick_ultra.ExecError
+---@return sidekick_ultra.Error
 local function failure(msg, code)
   return errors.new("backend_error", msg, { code = code })
 end
@@ -89,7 +85,7 @@ end
 ---@param argv string[]
 ---@param res sidekick_ultra.ExecResult
 ---@param head? string
----@return sidekick_ultra.ExecError
+---@return sidekick_ultra.Error
 function M.result_error(argv, res, head)
   local first = vim.split(res.stderr, "\n", { plain = true })[1]
   head = head or ("%s exited with %d"):format(argv[1], res.code)
@@ -98,11 +94,11 @@ function M.result_error(argv, res, head)
   return err
 end
 
----`run`, with a non-zero exit mapped to an `ExecError`.
+---`run`, with a non-zero exit mapped to an error (`result_error`).
 ---@param argv string[]
 ---@param opts? sidekick_ultra.ExecOpts
 ---@return sidekick_ultra.ExecResult? result
----@return sidekick_ultra.ExecError? err
+---@return sidekick_ultra.Error? err
 function M.check(argv, opts)
   local res, err = M.run(argv, opts)
   if not res then
@@ -127,7 +123,7 @@ end
 ---@param argv string[]
 ---@param opts? sidekick_ultra.ExecOpts
 ---@return any? decoded
----@return sidekick_ultra.ExecError? err
+---@return sidekick_ultra.Error? err
 function M.json(argv, opts)
   local res, err = M.check(argv, opts)
   if not res then
