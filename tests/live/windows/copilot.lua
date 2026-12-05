@@ -5,8 +5,13 @@
 local repo, out, label, pane = arg[1], arg[2], arg[3], arg[4]
 vim.opt.rtp:prepend(repo)
 local file = assert(io.open(out, "a"))
+-- Every value by position, so a nil before an error does not hide the error.
 local function log(name, ...)
-  file:write(("%s %s: %s\n"):format(label, name, vim.inspect({ ... })))
+  local n, vals = select("#", ...), {}
+  for i = 1, n do
+    vals[i] = vim.inspect((select(i, ...)))
+  end
+  file:write(("%s %s: [%s]\n"):format(label, name, table.concat(vals, " | ")))
   file:flush()
 end
 local function step(name, fn)
@@ -26,7 +31,16 @@ local herdr = require("sidekick-ultra.backends.herdr")
 local registry = require("sidekick-ultra.registry")
 local tool = require("sidekick-ultra.tools").get("copilot")
 
-log("env", vim.env.HERDR_PANE_ID, vim.env.TERM_PROGRAM, vim.fn.exepath("copilot"), vim.version().minor)
+log("env", vim.env.HERDR_PANE_ID, vim.env.TERM_PROGRAM, vim.version().minor)
+log("exepath", vim.fn.exepath("copilot"), vim.fn.exepath("herdr"), vim.fn.exepath("node"))
+log("PATH", vim.env.PATH)
+step("herdr.available", function()
+  return herdr.available()
+end)
+step("pane list", function()
+  local res = vim.system({ "herdr", "pane", "list" }, { text = true }):wait(20000)
+  return res.code, res.stdout, res.stderr
+end)
 step("start_backend", function()
   local backend, err = registry.start_backend()
   return backend and backend.name, err
@@ -66,17 +80,21 @@ local function try_send(session)
 end
 
 if pane then
-  local sessions = step("discover", function()
-    return vim.tbl_map(function(s)
-      return s.id .. "=" .. s.tool
-    end, registry.discover() or {})
+  step("herdr.list", function()
+    return herdr.list(require("sidekick-ultra.tools").all())
   end)
-  for _, s in ipairs(registry.discover() or {}) do
+  local sessions = registry.discover() or {}
+  log(
+    "discover",
+    vim.tbl_map(function(s)
+      return s.id .. "=" .. s.tool
+    end, sessions)
+  )
+  for _, s in ipairs(sessions) do
     if s.pane_id == pane then
       try_send(s)
     end
   end
-  log("discovered sessions", sessions)
 else
   local session = step("registry.start(copilot)", function()
     return registry.start(tool)
