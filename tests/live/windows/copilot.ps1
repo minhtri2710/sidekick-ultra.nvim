@@ -10,6 +10,8 @@ $R = Join-Path $env:RUNNER_TEMP 'skc'
 $Out = "$R\out.txt"; $Work = "$R\work"
 New-Item -ItemType Directory -Force $R, $Work | Out-Null
 $Lua = "$Repo\tests\live\windows\copilot.lua"
+# A pane's shell does not see the runner's PATH additions, so nvim is run by its full path.
+$NvimExe = (Get-Command nvim).Source
 
 function X {
   $exe = $args[0]
@@ -31,7 +33,7 @@ function Split($pane) {
   ((X herdr pane split --pane $pane --direction down --cwd $Work --no-focus) | ConvertFrom-Json).result.pane.pane_id
 }
 function Nvim($pane, $label, $target) {
-  X herdr pane run $pane "nvim --headless -u NONE -i NONE -l '$Lua' '$Repo' '$Out' '$label' $target" | Out-Null
+  X herdr pane run $pane "& '$NvimExe' --headless -u NONE -i NONE -l '$Lua' '$Repo' '$Out' '$label' $target" | Out-Null
   WaitDone $label 150
   X herdr pane read $pane --source recent --lines 30 | Out-Null
 }
@@ -60,7 +62,13 @@ foreach ($prefix in @("$R\npm", "$R\npm sp")) {
     $line = if ($way -eq 'name') { 'copilot --banner' } else { "& '$prefix\copilot.cmd' --banner" }
     X herdr pane run $B $line | Out-Null
     Start-Sleep -Seconds 15
-    X herdr pane process-info --pane $B | Out-Null
+    $info = X herdr pane process-info --pane $B
+    try {
+      ($info | ConvertFrom-Json).result.process_info.foreground_processes | ForEach-Object {
+        $kids = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($_.pid)" | ForEach-Object { "$($_.Name)($($_.ProcessId))" }
+        Write-Host ("FG pid={0} argv={1} children={2}" -f $_.pid, ($_.argv | ConvertTo-Json -Compress), ($kids -join ','))
+      }
+    } catch { Write-Host "process-info not parsed" }
     X herdr pane get $B | Out-Null
     $C = Split $A
     Nvim $C "$label-ran-$way" "'$B'"
