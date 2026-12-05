@@ -12,6 +12,7 @@ New-Item -ItemType Directory -Force $R, $Work | Out-Null
 $Lua = "$Repo\tests\live\windows\copilot.lua"
 # A pane's shell does not see the runner's PATH additions, so nvim is run by its full path.
 $NvimExe = (Get-Command nvim).Source
+$HerdrDir = Split-Path (Get-Command herdr).Source
 
 function X {
   $exe = $args[0]
@@ -33,7 +34,7 @@ function Split($pane) {
   ((X herdr pane split --pane $pane --direction down --cwd $Work --no-focus) | ConvertFrom-Json).result.pane.pane_id
 }
 function Nvim($pane, $label, $target) {
-  X herdr pane run $pane "& '$NvimExe' --headless -u NONE -i NONE -l '$Lua' '$Repo' '$Out' '$label' $target" | Out-Null
+  X herdr pane run $pane "& '$NvimExe' --headless -u NONE -i NONE -l '$Lua' '$Repo' '$Out' '$HerdrDir' '$label' $target" | Out-Null
   WaitDone $label 150
   X herdr pane read $pane --source recent --lines 30 | Out-Null
 }

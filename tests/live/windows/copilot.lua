@@ -1,8 +1,10 @@
 -- Windows diagnosis of copilot under herdr (diag branch only, never merged).
--- nvim --headless -u NONE -i NONE -l copilot.lua <repo> <out> <label> [pane]
+-- nvim --headless -u NONE -i NONE -l copilot.lua <repo> <out> <herdr dir> <label> [pane]
 -- Without a pane it starts copilot as :SidekickUltra start does; with one it discovers the copilot that pane's shell
 -- ran. Then it sends as a send does, retrying while copilot starts, and logs what herdr and nvim see in front.
-local repo, out, label, pane = arg[1], arg[2], arg[3], arg[4]
+local repo, out, herdr_dir, label, pane = arg[1], arg[2], arg[3], arg[4], arg[5]
+-- The runner's herdr is not on the PATH a pane inherits; a user's installed herdr is.
+vim.env.PATH = herdr_dir .. ";" .. vim.env.PATH
 vim.opt.rtp:prepend(repo)
 local file = assert(io.open(out, "a"))
 -- Every value by position, so a nil before an error does not hide the error.
