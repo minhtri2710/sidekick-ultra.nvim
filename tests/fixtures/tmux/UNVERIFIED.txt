@@ -10,15 +10,15 @@ Shapes tmux printed:
   stderr_missing_pane.txt   `can't find pane: %N`, exit 1, from send-keys, paste-buffer and `list-panes -t`.
   display_pane_gone.txt     `display-message -p -t %999 '#{pane_in_mode}'` for a missing pane: empty stdout (exit 0 is
                             inferred, stderr was not recorded). The backend reads it as "pane not found".
-  stderr_no_socket.txt      `error connecting to ... (No such file or directory)` for a socket path with no server;
-                            `list-panes -a` there lists nothing and notifies nothing.
+  no server                 `list-panes -a` against a socket path with no server lists nothing and notifies nothing.
+                            The log did not record which stderr line tmux printed, so both stderr fixtures for it are
+                            hand-written (see below).
   list_panes.txt, list_panes_foreground.txt
                             the fifth field `#{pane_current_command}` is the foreground program in the kernel's short
                             form (ucomm): the shell while the program is suspended or in the background; `node` for a
                             node that set process.title; the target's name for a symlink. list_panes_foreground.txt
                             adds Claude Code as its executable `2.1.322` (plugin name `claude`).
   list_panes_linked.txt     after `link-window`, `list-panes -a` prints a pane once per session that links its window.
-  display_session.txt       `display-message -p '#{session_name}'`.
 
 Seen live and relied on, with no fixture of their own: `load-buffer -` then `paste-buffer -d -r -S` delivers
 text with LF kept, no CR and an ESC byte as the byte, and leaves no buffer; `send-keys Enter` adds the CR; a pane in
@@ -29,9 +29,19 @@ Malformed on purpose: list_panes_bad_fields.txt, list_panes_bad_id.txt, list_pan
 list_panes_tab_in_path.txt (a path holding a tab), list_panes_empty.txt.
 
 Still unverified:
-  stderr_no_server.txt      `no server running on ...` (a socket nobody answers) has not been seen from a real tmux.
-  switch-client             `focus` on a pane in another session: no client was attached to the private server, so
-                            the live run could not check it, nor which session tmux lists first for a linked pane.
+  stderr_no_server.txt, stderr_no_socket.txt
+                            hand-written: `no server running on ...` (a socket nobody answers) and `error connecting
+                            to ... (No such file or directory)` (a missing socket). The first has not been seen from a
+                            real tmux; which one tmux printed in the live run was not recorded.
+  display_session.txt       hand-written: `display-message -p -t $TMUX_PANE '#{session_name}'` output was never seen
+                            from a real tmux. No client is attached to the private server, so the live run logs it
+                            as UNVERIFIABLE.
+  switch-client             `focus` on a pane in another session: for the same reason the live run could not check
+                            it, nor which session tmux lists first for a linked pane.
+  paste in a mode           how paste-buffer behaves in a pane in a mode was not observed: send leaves the mode first.
+  cleanup after a failed paste
+                            deleting the buffer after a failed paste-buffer is covered by the spec only; a send to a
+                            missing pane stops at the mode check before it.
   the working-directory fallback
                             `#{pane_start_path}` when pane_current_path is empty: the branch was never taken live.
   ucomm on Linux            `#{pane_current_command}` and `ps -o ucomm=` were compared on macOS only.
