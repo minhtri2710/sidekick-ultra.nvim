@@ -1,1 +1,3 @@
 tests/fixtures/** -text
+# Run by Git Bash on Windows too, where a CRLF checkout would break it.
+scripts/nvim-floor text eol=lf

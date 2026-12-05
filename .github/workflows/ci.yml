@@ -142,7 +142,10 @@ jobs:
       # The floor comes from scripts/nvim-floor, as make test-floor gets it elsewhere.
       - name: Fetch the floor Neovim
         shell: bash
-        run: echo "NVIM_FLOOR=$(cygpath -w "$(scripts/nvim-floor)")" >> "$GITHUB_ENV"
+        # Assigned first, so a failing fetch fails the step instead of leaving NVIM_FLOOR empty.
+        run: |
+          floor=$(scripts/nvim-floor)
+          echo "NVIM_FLOOR=$(cygpath -w "$floor")" >> "$GITHUB_ENV"
       - name: Test on Neovim 0.12.6
         shell: pwsh
         run: scripts/test.ps1
