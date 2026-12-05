@@ -173,7 +173,7 @@ describe("procname", function()
     )
 
     -- Each flag is listed with a value in `node --help` (v26.13.0), for example `--title=...`, and was probed on node
-    -- v26.13.0: `node <flag> zz-none-probe.js` consumed the word (reviews/d10-help/node-probe.txt).
+    -- v26.13.0: `node <flag> zz-none-probe.js` consumed the word.
     it("node and bun: the flags node was probed to take a value skip it", function()
       for _, flag in ipairs({
         "--title",
