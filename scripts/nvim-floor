@@ -1,16 +1,25 @@
 #!/bin/sh
-# Prints the path of Neovim 0.11.2, the supported floor, fetching it into .tests/ on first use.
+# Prints the path of the floor Neovim, fetching it into .tests/ on first use. The version is M.NVIM_FLOOR in
+# lua/sidekick-ultra/health.lua, the floor :checkhealth enforces.
 set -eu
 
-version=0.11.2
 root=$(cd "$(dirname "$0")/.." && pwd -P)
+# Anything after the closing quote is ignored, so a CRLF checkout of health.lua reads the same.
+version=$(sed -n 's/^M\.NVIM_FLOOR = "\([0-9.]*\)".*/\1/p' "$root/lua/sidekick-ultra/health.lua")
+if [ -z "$version" ]; then
+  echo "lua/sidekick-ultra/health.lua has no M.NVIM_FLOOR line" >&2
+  exit 1
+fi
 
-# sha256 sums from https://github.com/neovim/neovim/releases/download/v0.11.2/shasum.txt
+# sha256 sums of the floor's release assets (its shasum.txt). A new floor needs new sums; a stale one fails the check.
+ext=tar.gz exe=
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) asset=nvim-macos-arm64 sum=e14c092d91f81ec5f1d533baae2b20730e93316eb4aafec0d2d00f0e0193d39e ;;
   Darwin-x86_64) asset=nvim-macos-x86_64 sum=f51b4601a390c07ecd0bdf46d52c060aba88eadbb2ac3a25f2d953f2ce138d23 ;;
   Linux-x86_64) asset=nvim-linux-x86_64 sum=a9b24157672eb218ff3e33ef3f8c08db26f8931c5c04bdb0e471371dd1dfe63e ;;
   Linux-aarch64 | Linux-arm64) asset=nvim-linux-arm64 sum=8a832289ba2a17918b7a893160fcc4b24ba87141a5a07cdbb7304d53834c0c40 ;;
+  # Git Bash on Windows.
+  MINGW*-x86_64 | MSYS*-x86_64) asset=nvim-win64 ext=zip exe=.exe sum=dfa66afc95422b7c4a0f8ae330f30a00dbb8e9848993d7bfde8e2e85be30de13 ;;
   *)
     echo "no Neovim $version build for $(uname -s) $(uname -m); set NVIM_FLOOR to its nvim" >&2
     exit 1
@@ -18,23 +27,27 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 dir=$root/.tests/nvim-$version
-bin=$dir/$asset/bin/nvim
+bin=$dir/$asset/bin/nvim$exe
 if [ ! -x "$bin" ]; then
   mkdir -p "$dir"
   tmp=$(mktemp -d "$dir/fetch-XXXXXX")
   trap 'rm -rf "$tmp"' EXIT INT TERM
-  curl -fsSLo "$tmp/nvim.tar.gz" "https://github.com/neovim/neovim/releases/download/v$version/$asset.tar.gz"
+  curl -fsSLo "$tmp/nvim.$ext" "https://github.com/neovim/neovim/releases/download/v$version/$asset.$ext"
   # Fedora has no shasum; macOS has a BSD sha256sum that does not read a check list from stdin.
   if command -v shasum >/dev/null 2>&1; then
-    echo "$sum  $tmp/nvim.tar.gz" | shasum -a 256 -c >&2
+    echo "$sum  $tmp/nvim.$ext" | shasum -a 256 -c >&2
   else
-    echo "$sum  $tmp/nvim.tar.gz" | sha256sum -c >&2
+    echo "$sum  $tmp/nvim.$ext" | sha256sum -c >&2
   fi
-  tar -xzf "$tmp/nvim.tar.gz" -C "$tmp"
+  if [ "$ext" = zip ]; then
+    unzip -q "$tmp/nvim.$ext" -d "$tmp"
+  else
+    tar -xzf "$tmp/nvim.$ext" -C "$tmp"
+  fi
   # rename(2) moves the tree in whole and refuses a non-empty target, so a fetch running
   # at the same time in this worktree neither deletes our tree nor lands inside it.
   if ! perl -e 'rename $ARGV[0], $ARGV[1] or exit 1' "$tmp/$asset" "$dir/$asset" && [ ! -x "$bin" ]; then
-    echo "$dir/$asset exists without bin/nvim; remove it and run again" >&2
+    echo "$dir/$asset exists without bin/nvim$exe; remove it and run again" >&2
     exit 1
   fi
 fi

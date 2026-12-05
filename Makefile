@@ -16,7 +16,7 @@ typecheck:
 test:
 	env -u SKU_SPEC scripts/test
 
-# Without NVIM_FLOOR, scripts/nvim-floor fetches Neovim 0.11.2 into .tests/.
+# Without NVIM_FLOOR, scripts/nvim-floor fetches the floor Neovim (health.lua's NVIM_FLOOR) into .tests/.
 test-floor:
 	nvim='$(NVIM_FLOOR)'; [ -n "$$nvim" ] || nvim=$$(scripts/nvim-floor) || exit 1; env -u SKU_SPEC NVIM="$$nvim" scripts/test
 
