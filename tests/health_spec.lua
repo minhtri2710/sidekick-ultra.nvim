@@ -70,7 +70,16 @@ describe("health", function()
   it("reports the Neovim version", function()
     fake.reset()
     check()
-    expect.equality(has("ok", "Neovim >= 0.11.2"), true)
+    expect.equality(has("ok", "Neovim >= " .. require("sidekick-ultra.health").NVIM_FLOOR), true)
+  end)
+
+  -- README's Requirements line is the floor users read; scripts/nvim-floor reads health.lua's, so the two must agree.
+  it("documents in the README the floor it enforces", function()
+    local root = vim.fs.dirname(vim.fs.dirname(vim.uv.fs_realpath(debug.getinfo(1, "S").source:sub(2))))
+    local documented = vim.iter(vim.fn.readfile(root .. "/README.md")):find(function(l)
+      return l:match("^%- Neovim >= ") ~= nil
+    end)
+    expect.equality(documented, "- Neovim >= " .. require("sidekick-ultra.health").NVIM_FLOOR)
   end)
 
   it("reports disabled backends without loading them", function()

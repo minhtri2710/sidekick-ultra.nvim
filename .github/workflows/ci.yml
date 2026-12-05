@@ -129,28 +129,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Neovim 0.12.6 and the 0.11.2 floor
+      - name: Install Neovim 0.12.6
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $sums = @{
-            '0.12.6' = '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed'
-            '0.11.2' = 'dfa66afc95422b7c4a0f8ae330f30a00dbb8e9848993d7bfde8e2e85be30de13'
-          }
-          foreach ($v in $sums.Keys) {
-            $zip = "$env:RUNNER_TEMP\nvim-$v.zip"
-            Invoke-WebRequest "https://github.com/neovim/neovim/releases/download/v$v/nvim-win64.zip" -OutFile $zip
-            $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-            if ($got -ne $sums[$v]) { throw "nvim-win64.zip $v has sha256 $got, expected $($sums[$v])" }
-            Expand-Archive $zip "$env:RUNNER_TEMP\nvim-$v"
-          }
+          $zip = "$env:RUNNER_TEMP\nvim-0.12.6.zip"
+          Invoke-WebRequest "https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-win64.zip" -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $want = '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed'
+          if ($got -ne $want) { throw "nvim-win64.zip 0.12.6 has sha256 $got, expected $want" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\nvim-0.12.6"
+      # The floor comes from scripts/nvim-floor, as make test-floor gets it elsewhere.
+      - name: Fetch the floor Neovim
+        shell: bash
+        run: echo "NVIM_FLOOR=$(cygpath -w "$(scripts/nvim-floor)")" >> "$GITHUB_ENV"
       - name: Test on Neovim 0.12.6
         shell: pwsh
         run: scripts/test.ps1
         env:
           NVIM: ${{ runner.temp }}\nvim-0.12.6\nvim-win64\bin\nvim.exe
-      - name: Test on Neovim 0.11.2
+      - name: Test on the floor Neovim
         shell: pwsh
         run: scripts/test.ps1
         env:
-          NVIM: ${{ runner.temp }}\nvim-0.11.2\nvim-win64\bin\nvim.exe
+          NVIM: ${{ env.NVIM_FLOOR }}
