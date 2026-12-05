@@ -4,7 +4,8 @@
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-version=$(sed -n 's/^M\.NVIM_FLOOR = "\([0-9.]*\)"$/\1/p' "$root/lua/sidekick-ultra/health.lua")
+# Anything after the closing quote is ignored, so a CRLF checkout of health.lua reads the same.
+version=$(sed -n 's/^M\.NVIM_FLOOR = "\([0-9.]*\)".*/\1/p' "$root/lua/sidekick-ultra/health.lua")
 if [ -z "$version" ]; then
   echo "lua/sidekick-ultra/health.lua has no M.NVIM_FLOOR line" >&2
   exit 1
