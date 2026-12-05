@@ -1,0 +1,89 @@
+-- Windows diagnosis of copilot under herdr (diag branch only, never merged).
+-- nvim --headless -u NONE -i NONE -l copilot.lua <repo> <out> <label> [pane]
+-- Without a pane it starts copilot as :SidekickUltra start does; with one it discovers the copilot that pane's shell
+-- ran. Then it sends as a send does, retrying while copilot starts, and logs what herdr and nvim see in front.
+local repo, out, label, pane = arg[1], arg[2], arg[3], arg[4]
+vim.opt.rtp:prepend(repo)
+local file = assert(io.open(out, "a"))
+local function log(name, ...)
+  file:write(("%s %s: %s\n"):format(label, name, vim.inspect({ ... })))
+  file:flush()
+end
+local function step(name, fn)
+  local res = { pcall(fn) }
+  log(name, unpack(res))
+  return unpack(res, 2)
+end
+
+require("sidekick-ultra").setup({
+  keys = false,
+  herdr = { enabled = true },
+  rex = { enabled = false },
+  tmux = { enabled = false },
+  zellij = { enabled = false },
+})
+local herdr = require("sidekick-ultra.backends.herdr")
+local registry = require("sidekick-ultra.registry")
+local tool = require("sidekick-ultra.tools").get("copilot")
+
+log("env", vim.env.HERDR_PANE_ID, vim.env.TERM_PROGRAM, vim.fn.exepath("copilot"), vim.version().minor)
+step("start_backend", function()
+  local backend, err = registry.start_backend()
+  return backend and backend.name, err
+end)
+
+local function front(pane_id)
+  local res = vim.system({ "herdr", "pane", "process-info", "--pane", pane_id }, { text = true }):wait(20000)
+  local ok, decoded = pcall(vim.json.decode, res.stdout or "")
+  local info = ok and type(decoded) == "table" and decoded.result and decoded.result.process_info or {}
+  local procs = {}
+  for _, p in ipairs(info.foreground_processes or {}) do
+    local children = vim.F.npcall(vim.api.nvim_get_proc_children, p.pid) or {}
+    table.insert(procs, {
+      pid = p.pid,
+      argv = p.argv,
+      name = p.name,
+      fg_group = info.foreground_process_group_id,
+      shell_pid = info.shell_pid,
+      children = vim.tbl_map(function(c)
+        return (vim.F.npcall(vim.api.nvim_get_proc, c) or {}).name or c
+      end, children),
+    })
+  end
+  return procs
+end
+
+local function try_send(session)
+  for i = 1, 8 do
+    local ok, err = herdr.send(session, "sku-hello", tool)
+    log("send " .. i, ok ~= nil, err and err.msg)
+    if ok then
+      break
+    end
+    log("front " .. i, front(session.pane_id))
+    vim.wait(5000)
+  end
+end
+
+if pane then
+  local sessions = step("discover", function()
+    return vim.tbl_map(function(s)
+      return s.id .. "=" .. s.tool
+    end, registry.discover() or {})
+  end)
+  for _, s in ipairs(registry.discover() or {}) do
+    if s.pane_id == pane then
+      try_send(s)
+    end
+  end
+  log("discovered sessions", sessions)
+else
+  local session = step("registry.start(copilot)", function()
+    return registry.start(tool)
+  end)
+  if type(session) == "table" then
+    try_send(session)
+  end
+end
+file:write(label .. " DONE\n")
+file:close()

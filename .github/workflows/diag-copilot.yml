@@ -1,0 +1,44 @@
+name: diag-copilot
+
+# Windows diagnosis of copilot under herdr. Runs on a push to this diag branch only; the branch is never merged.
+on:
+  push:
+    branches: [diag/windows-copilot]
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        nvim: ['0.12.6', '0.11.2']
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Neovim and herdr 0.9.5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sums = @{
+            '0.12.6' = '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed'
+            '0.11.2' = 'dfa66afc95422b7c4a0f8ae330f30a00dbb8e9848993d7bfde8e2e85be30de13'
+          }
+          $v = '${{ matrix.nvim }}'
+          $t = $env:RUNNER_TEMP
+          Invoke-WebRequest "https://github.com/neovim/neovim/releases/download/v$v/nvim-win64.zip" -OutFile "$t\nvim.zip"
+          $got = (Get-FileHash "$t\nvim.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $sums[$v]) { throw "nvim-win64.zip $v has sha256 $got" }
+          Expand-Archive "$t\nvim.zip" "$t\nvim"
+          "$t\nvim\nvim-win64\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          Invoke-WebRequest "https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-windows-x86_64.zip" -OutFile "$t\herdr.zip"
+          Write-Host "herdr zip sha256 $((Get-FileHash "$t\herdr.zip" -Algorithm SHA256).Hash)"
+          Expand-Archive "$t\herdr.zip" "$t\herdr"
+          "$t\herdr" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Diagnose copilot under herdr
+        shell: pwsh
+        run: tests/live/windows/copilot.ps1
