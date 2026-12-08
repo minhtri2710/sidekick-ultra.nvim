@@ -6,7 +6,8 @@ says what it relies on (raw paste, the copy-mode exit, linked windows, the foreg
 Shapes tmux printed:
   split_window.txt          `split-window -h -d -P -F '#{pane_id}\t#{pane_pid}'` -> `%1<TAB>58283`; the active pane
                             stays. With an argv command pane_pid is the program; a one-element command goes through
-                            `sh -c`, which execs it.
+                            the default shell's `-c`. dash and fish fork a bare word, every shell tried execs
+                            `exec '<word>'` (live run of 2026-12-08, macOS and Linux), so start sends that form.
   stderr_missing_pane.txt   `can't find pane: %N`, exit 1, from send-keys, paste-buffer and `list-panes -t`.
   display_pane_gone.txt     `display-message -p -t %999 '#{pane_in_mode}'` for a missing pane: empty stdout (exit 0 is
                             inferred, stderr was not recorded). The backend reads it as "pane not found".

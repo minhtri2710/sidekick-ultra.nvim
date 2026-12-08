@@ -240,11 +240,13 @@ function M.list(configured)
   return ret
 end
 
----One shell word, for the single-element command tmux runs through `sh -c`.
+---The single-element command tmux runs through its default shell's `-c`: the word, quoted, after `exec`. dash and fish
+---fork a bare word and wait, so the shell would lead the pane's foreground group and `in_front` would refuse the tool;
+---with `exec` sh, bash, zsh, dash and fish all replace themselves with it (seen live on macOS and Linux).
 ---@param word string
 ---@return string
-local function shell_word(word)
-  return "'" .. word:gsub("'", "'\\''") .. "'"
+local function exec_word(word)
+  return "exec '" .. word:gsub("'", "'\\''") .. "'"
 end
 
 ---The session record of the pane `start` just split, whose root process is `root`.
@@ -271,8 +273,8 @@ local function started_session(tool, opts, pane, root)
 end
 
 ---Split a new pane to the right of nvim's own pane, without focus, running the tool.
----With several command words tmux runs them directly as argv; with one it goes through `sh -c`, so that word is
----shell-escaped.
+---With several command words tmux runs them directly as argv; with one it goes through the default shell's `-c`, so
+---that word is shell-escaped and exec'd (see `exec_word`).
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 function M.start(tool, opts)
@@ -282,7 +284,7 @@ function M.start(tool, opts)
   end
   vim.list_extend(args, { "-P", "-F", START_FORMAT, "--" })
   if #tool.cmd == 1 then
-    table.insert(args, shell_word(tool.cmd[1]))
+    table.insert(args, exec_word(tool.cmd[1]))
   else
     vim.list_extend(args, tool.cmd)
   end

@@ -957,19 +957,19 @@ describe("tmux backend", function()
       expect.equality(session.id, "tmux:%5")
     end)
 
-    it("passes a one-element command shell-escaped, because tmux runs it through sh -c", function()
+    it("passes a one-element command shell-escaped after exec, because tmux runs it through the shell's -c", function()
       rec = record({ ["split-window"] = SPLIT })
       tmux.start(vim.tbl_extend("force", tools.get("claude"), { cmd = { "/opt/my tools/cl'aude" } }), {
         cwd = "/w",
         env = {},
       })
       local argv = rec.argvs()[1]
-      expect.equality(vim.list_slice(argv, #argv - 1), { "--", "'/opt/my tools/cl'\\''aude'" })
+      expect.equality(vim.list_slice(argv, #argv - 1), { "--", "exec '/opt/my tools/cl'\\''aude'" })
       rec.restore()
       rec = record({ ["split-window"] = SPLIT })
       tmux.start(vim.tbl_extend("force", tools.get("claude"), { cmd = { "claude" } }), { cwd = "/w", env = {} })
       argv = rec.argvs()[1]
-      expect.equality(vim.list_slice(argv, #argv - 1), { "--", "'claude'" })
+      expect.equality(vim.list_slice(argv, #argv - 1), { "--", "exec 'claude'" })
       expect.equality(vim.tbl_contains(argv, "-e"), false)
     end)
 
