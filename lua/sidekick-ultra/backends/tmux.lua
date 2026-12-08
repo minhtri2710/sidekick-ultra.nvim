@@ -7,11 +7,11 @@
 ---python interpreter costs one plugin `ps` call, to read the script it runs (see proc); no other argv and no environment
 ---is read.
 ---
----A pane is kept only when the matched process is its foreground program: its process group is the foreground group of
----its terminal, and that terminal is the pane's (`#{pane_tty}`); one `ps` call per matched pane reads the group, the
----terminal's foreground group and the terminal. A tool that is suspended or in the background, or runs inside another
----program's terminal, is not listed. `send` makes the same check again before it pastes, since an attached session
----outlives the tool's time in the foreground. No name is compared (see `in_front`).
+---A pane is kept only when a matched process is its foreground program: it leads the foreground process group of its
+---terminal, and that terminal is the pane's (`#{pane_tty}`); one `ps` call per matched process reads the terminal's
+---foreground group and the terminal, and a match that is not in front is passed over. A tool that is suspended or in the
+---background, or runs inside another program's terminal, is not listed. `send` makes the same check again before it
+---pastes, since an attached session outlives the tool's time in the foreground. No name is compared (see `in_front`).
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
@@ -108,11 +108,13 @@ local function run(args, opts)
   return exec.check(argv_of(args), opts)
 end
 
----Whether process `pid` is the foreground program of the pane whose terminal is `pane_tty`: its process group is the
----terminal's foreground group, and that terminal is the pane's, so a tool inside another program's terminal (script(1),
----another Neovim's `:terminal`) is not. No name is compared: tmux names a pane's program after argv[0] of the group
----leader on Linux (cut at the first space) and after the kernel's 15-byte name on macOS, while ps's short name is 15
----bytes on Linux and 16 on macOS, so the names differ for a long program name, `exec -a` or a process title (seen live).
+---Whether process `pid` is the foreground program of the pane whose terminal is `pane_tty`: it leads the terminal's
+---foreground process group (its pid is the group's id), and that terminal is the pane's, so a tool inside another
+---program's terminal (script(1), another Neovim's `:terminal`) is not. Leading, not only belonging: a shell without job
+---control runs `tool &` in its own foreground group while the shell reads the terminal (seen live).
+---No name is compared: tmux names a pane's program after argv[0] of the group leader on Linux (cut at the first space)
+---and after the kernel's 15-byte name on macOS, while ps's short name is 15 bytes on Linux and 16 on macOS, so the names
+---differ for a long program name, `exec -a` or a process title (seen live).
 ---@param pid integer
 ---@param pane_tty string `#{pane_tty}`: /dev/ttys005 on macOS, /dev/pts/4 on Linux
 ---@return boolean? front nil when the process is gone
@@ -122,16 +124,20 @@ local function in_front(pid, pane_tty)
   if not term then
     return nil, err
   end
-  return term.pgid == term.tpgid and "/dev/" .. term.tty == pane_tty
+  return term.tpgid == pid and "/dev/" .. term.tty == pane_tty
 end
 
+---The shallowest process of `root`'s tree (breadth-first) that runs a configured tool and that `accept`, when given,
+---takes. A match `accept` refuses (or answers nil for, a process that is gone) is passed over, and the walk goes on
+---below and beside it: a tool started again after its first copy was suspended is found.
 ---@param root integer
 ---@param configured table<string, sidekick_ultra.Tool>
+---@param accept? fun(pid: integer): boolean?, sidekick_ultra.Error?
 ---@return string? tool_name
 ---@return integer? pid
 ---@return string? proc_name the process name nvim reads (the interpreter's, for a script)
 ---@return sidekick_ultra.Error? err a failing ps
-local function find_tool(root, configured)
+local function find_tool(root, configured, accept)
   local queue, seen, i = { root }, { [root] = true }, 1
   while queue[i] do
     local pid = queue[i]
@@ -143,7 +149,16 @@ local function find_tool(root, configured)
         return nil, nil, nil, err
       end
       if name then
-        return name, pid, proc_name
+        local taken, accept_err = true, nil
+        if accept then
+          taken, accept_err = accept(pid)
+          if accept_err then
+            return nil, nil, nil, accept_err
+          end
+        end
+        if taken then
+          return name, pid, proc_name
+        end
       end
     end
     local has_kids, kids = pcall(vim.api.nvim_get_proc_children, pid)
@@ -202,24 +217,21 @@ function M.list(configured)
     listed[f[1]] = true
     -- nvim's own pane is never a session; it is skipped before its tree is walked.
     if f[4] ~= "1" and not again and f[1] ~= own_pane then
-      local name, pid, proc_name, find_err = find_tool(root, configured)
+      local pane_tty = f[5]
+      -- Only a tool in front of the pane is a session.
+      local name, pid, proc_name, find_err = find_tool(root, configured, function(candidate)
+        return in_front(candidate, pane_tty)
+      end)
       if find_err then
         return nil, find_err
       end
       if name then
         ---@cast pid -nil
         ---@cast proc_name -nil
-        local front, front_err = in_front(pid, f[5])
-        if front_err then
-          return nil, front_err
+        if cwd == "" then
+          return nil, errors.new("backend_error", "tmux printed no working directory for pane " .. f[1])
         end
-        -- A vanished pid (nil) or a tool that is not the foreground program is no session.
-        if front then
-          if cwd == "" then
-            return nil, errors.new("backend_error", "tmux printed no working directory for pane " .. f[1])
-          end
-          table.insert(ret, session_of(name, f[1], cwd, pid, proc_name, f[3]))
-        end
+        table.insert(ret, session_of(name, f[1], cwd, pid, proc_name, f[3]))
       end
     end
   end

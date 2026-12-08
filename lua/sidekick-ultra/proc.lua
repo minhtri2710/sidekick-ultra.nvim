@@ -101,23 +101,23 @@ local function script_of(pid)
   return script
 end
 
----The terminal of process `pid`, from one `ps` call: its process group, the foreground process group of its terminal
----(`tpgid`) and the terminal as ps names it, without /dev/ (`ttys005` on macOS, `pts/4` on Linux; `??` or `?` and a
----tpgid of 0 or -1 for none, seen live). A process is its terminal's foreground program when the two groups are equal.
+---The terminal of process `pid`, from one `ps` call: the foreground process group of its terminal (`tpgid`) and the
+---terminal as ps names it, without /dev/ (`ttys005` on macOS, `pts/4` on Linux; with none, a tpgid of 0 and `??` on
+---macOS, -1 and `?` on Linux, seen live). A process leads its terminal's foreground group when the tpgid is its pid.
 ---@param pid integer
----@return { pgid: integer, tpgid: integer, tty: string }? term nil when the process is gone
+---@return { tpgid: integer, tty: string }? term nil when the process is gone
 ---@return sidekick_ultra.Error? err
 function M.terminal(pid)
-  local argv = { "ps", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-p", tostring(pid) }
+  local argv = { "ps", "-o", "tpgid=", "-o", "tty=", "-p", tostring(pid) }
   local res, err = ps_of(argv, pid)
   if not res then
     return nil, err
   end
-  local pgid, tpgid, tty = res.stdout:match("^%s*(%d+)%s+(%-?%d+)%s+(%S+)%s*$")
-  if not pgid then
-    return nil, exec.result_error(argv, res, ("ps printed no process group and terminal for pid %d"):format(pid))
+  local tpgid, tty = res.stdout:match("^%s*(%-?%d+)%s+(%S+)%s*$")
+  if not tpgid then
+    return nil, exec.result_error(argv, res, ("ps printed no terminal for pid %d"):format(pid))
   end
-  return { pgid = tonumber(pgid), tpgid = tonumber(tpgid), tty = tty }
+  return { tpgid = tonumber(tpgid), tty = tty }
 end
 
 ---The bins an npm package maps to `script` in its package.json: npm names a tool's shim (`<tool>.cmd` on Windows) or

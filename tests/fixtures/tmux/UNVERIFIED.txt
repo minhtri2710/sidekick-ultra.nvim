@@ -17,10 +17,11 @@ Shapes tmux printed:
   list_panes.txt, list_panes_foreground.txt
                             the fifth field `#{pane_tty}` is the pane's terminal: /dev/ttysNNN on macOS, /dev/pts/N on
                             Linux (list_panes_foreground.txt gives %3 the Linux form). Both forms, and ps's
-                            `pgid= tpgid= tty=` answer (ttysNNN, pts/N; `0 ??` or `-1 ?` with no terminal), were seen in
-                            the live run of 2026-12-08 (tmux 3.8 on macOS and on Linux): the foreground rule kept the
-                            pane's own tool and a typed one, and dropped a background, a suspended and an inner-terminal
-                            one, whatever the program's name (long, set by exec -a, a process title).
+                            `tpgid= tty=` answer (ttysNNN, pts/N; `0 ??` or `-1 ?` with no terminal), were seen in the
+                            live run of 2026-12-08 (tmux 3.8 on macOS and on Linux): the foreground rule kept the pane's
+                            own tool and a typed one, dropped a background, a suspended, an inner-terminal one and one
+                            run with & by a shell without job control, and found a copy started after a suspended one,
+                            whatever the program's name (long, set by exec -a, a process title).
   list_panes_linked.txt     after `link-window`, `list-panes -a` prints a pane once per session that links its window.
 
 Seen live and relied on, with no fixture of their own: `load-buffer -` then `paste-buffer -d -r -S` delivers
