@@ -149,12 +149,14 @@ local function find_tool(root, configured, accept)
         return nil, nil, nil, err
       end
       if name then
-        local taken, accept_err = true, nil
+        local taken, accept_err
         if accept then
           taken, accept_err = accept(pid)
           if accept_err then
             return nil, nil, nil, accept_err
           end
+        else
+          taken = true
         end
         if taken then
           return name, pid, proc_name
