@@ -1,5 +1,6 @@
 local expect = MiniTest.expect
 local location = require("sidekick-ultra.location")
+local readme = require("tests.helpers.readme")
 local render = require("sidekick-ultra.context.render")
 local snapshot = require("sidekick-ultra.context.snapshot")
 
@@ -59,30 +60,27 @@ describe("context.render", function()
   end)
 
   describe("prompt library", function()
-    it("has the default prompts", function()
+    -- The README lists the prompts with their own text, then says every placeholder of its Context table gives one
+    -- more; both are read, not copied here, since users override or turn off prompts by these names.
+    it("has the prompts the README lists", function()
+      local want = readme.names("^Built%-in prompts: ")
+      local bare = {}
+      for _, row in ipairs(readme.lines("^| `{")) do
+        for name in row:match("^|([^|]*)|"):gmatch("`{([%w_]+)}`") do
+          -- A placeholder gives the bare `{name}` prompt only where no own text exists.
+          if name ~= "this" and not vim.list_contains(want, name) then
+            table.insert(want, name)
+            bare[name] = "{" .. name .. "}"
+          end
+        end
+      end
+      table.sort(want)
       local names = vim.tbl_keys(render.prompts())
       table.sort(names)
-      expect.equality(names, {
-        "buffers",
-        "changes",
-        "class",
-        "diagnostics",
-        "diagnostics_all",
-        "document",
-        "explain",
-        "file",
-        "fix",
-        "function",
-        "line",
-        "optimize",
-        "position",
-        "quickfix",
-        "review",
-        "selection",
-        "tests",
-      })
-      -- Placeholders derive a bare `{name}` prompt only where no explicit text exists.
-      expect.equality(render.prompts().file, "{file}")
+      expect.equality(names, want)
+      for name, text in pairs(bare) do
+        expect.equality({ name, render.prompts()[name] }, { name, text })
+      end
       -- Each explicit default prompt names the context it sends; its wording is not pinned.
       local placeholders = {
         changes = {},

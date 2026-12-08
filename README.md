@@ -66,7 +66,7 @@ or call `require("sidekick-ultra").setup({})` yourself. `setup()` validates the 
 
 Tool fields: `cmd` (non-empty list), `env` (replaces the built-in's whole: opencode's sets `OPENCODE_THEME = "system"`, and `env = {}` clears it), `url`, `is_proc` (Vim regex or a function of `{ pid, cmd }`, where `cmd` is one program name and `pid` is absent on zellij; the default matches the basename of `cmd[1]` as the whole program name (`claude` matches `claude`, not `claude-helper`; on Windows, where names ignore case, also `Claude.exe` or `claude.cmd`), and a built-in keeps its own program name when you change its `cmd`), `mux_focus` (send a focus-in event before input), `location` (`plain`, `claude` or `escaped`: how file locations are written in sent text).
 
-Built-in tools: aider, amazon_q, claude, codex, copilot, crush, cursor, gemini, grok, opencode, pi, qwen.
+Built-in tools: `aider`, `amazon_q`, `claude`, `codex`, `copilot`, `crush`, `cursor`, `gemini`, `grok`, `opencode`, `pi`, `qwen`.
 
 ## tmux and zellij
 
@@ -166,7 +166,7 @@ A message is text with `{name}` placeholders. `{a|b}` uses the first alternative
 
 Every control byte in sent text except tab and line feed (selected text, diagnostics, paths, and what you type in a message or prompt template) is sent in caret notation: the byte XOR 0x40 after a `^`, so NUL is `^@`, CR is `^M`, ESC is `^[` and DEL is `^?`. A message or template ending in `\r` therefore no longer submits on tmux (use `submit = true`), and a literal ESC is no longer a key.
 
-Built-in prompts: changes, diagnostics, diagnostics_all, document, explain, fix, optimize, review, tests, plus one per placeholder except `{this}`.
+Built-in prompts: `changes`, `diagnostics`, `diagnostics_all`, `document`, `explain`, `fix`, `optimize`, `review`, `tests`, and one per placeholder above except `{this}`.
 
 ## Statusline
 

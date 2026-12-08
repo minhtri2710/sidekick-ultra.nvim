@@ -1,5 +1,6 @@
 local errors = require("sidekick-ultra.errors")
 local notify = require("tests.helpers.notify")
+local readme = require("tests.helpers.readme")
 
 local expect = MiniTest.expect
 
@@ -14,19 +15,9 @@ describe("errors", function()
 
   -- The README's list is the user contract (notifiers filter on these ids), so it is read, not copied here.
   it("knows exactly the ids the README documents", function()
-    local root = vim.fs.dirname(vim.fs.dirname(vim.uv.fs_realpath(debug.getinfo(1, "S").source:sub(2))))
-    local line = vim.iter(vim.fn.readfile(root .. "/README.md")):find(function(l)
-      return l:find("stable error id:", 1, true) ~= nil
-    end)
-    expect.no_equality(line, nil)
-    local documented = {}
-    for id in line:match("stable error id:(.*)$"):gmatch("`([%w_]+)`") do
-      table.insert(documented, id)
-    end
-    table.sort(documented)
     local got = vim.tbl_keys(errors.ids)
     table.sort(got)
-    expect.equality(got, documented)
+    expect.equality(got, readme.names("stable error id: "))
   end)
 
   it("builds structured values and rejects unknown ids", function()

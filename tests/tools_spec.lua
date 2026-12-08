@@ -1,5 +1,6 @@
 local exec = require("sidekick-ultra.exec")
 local expect = MiniTest.expect
+local readme = require("tests.helpers.readme")
 local tools = require("sidekick-ultra.tools")
 
 describe("tools", function()
@@ -17,23 +18,11 @@ describe("tools", function()
   end
 
   describe("built-ins", function()
-    it("has the twelve tools", function()
+    -- The README's list is what users override or turn off in setup(), so it is read, not copied here.
+    it("has the tools the README lists", function()
       local names = vim.tbl_keys(tools.all())
       table.sort(names)
-      expect.equality(names, {
-        "aider",
-        "amazon_q",
-        "claude",
-        "codex",
-        "copilot",
-        "crush",
-        "cursor",
-        "gemini",
-        "grok",
-        "opencode",
-        "pi",
-        "qwen",
-      })
+      expect.equality(names, readme.names("^Built%-in tools: "))
       expect.equality(
         vim.tbl_map(function(t)
           return t.name
