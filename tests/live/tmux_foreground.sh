@@ -1,0 +1,302 @@
+#!/bin/sh
+# Live run of the tmux backend's foreground rule, on macOS or Linux, against a private tmux server and stub programs.
+# Not part of make check. Needs SKU_LIVE=1, SKU_NODE (the absolute path of a node binary) and SKU_BASH (the absolute
+# path of a bash binary that still runs when copied: macOS kills a copy of /bin/bash, so give it Homebrew's there).
+#
+# A pane is a session only while the matched process is the pane's foreground program. tmux names a pane's program
+# differently per platform (on Linux argv[0] of the foreground group's leader, cut at the first space; on macOS the
+# kernel's 15-byte name), so the rows include programs whose names differ between tmux, ps and nvim:
+#   own        the stub plainstub is the pane's own process                                   a session
+#   typed      plainstub typed into a shell, in the foreground                                a session
+#   background plainstub typed into a shell with &                                            not a session
+#   suspended  plainstub typed into a shell, then C-z: a session before, refused send after   not a session
+#   inner      plainstub inside script(1), so on a terminal of its own                        not a session
+#   long       the stub averyverylongtoolname (21 bytes) is the pane's own process             a session
+#   aliased    the stub aliasstub run by bash's exec -a foo                                   a session
+#   titled     a node script that sets process.title to "titled tool"                         a session
+# The bash stubs are copies of SKU_BASH running a loop of builtins that prints "got:<line>" for each line it reads, so
+# a stub stays its own process and never runs what it reads. The node stub does the same.
+#
+# tmux must be 3.7 or later (the plugin's floor: paste-buffer -S); Ubuntu 26.04 ships 3.6, so a Linux run builds 3.8.
+#
+# Every tmux call names the private socket /tmp/sku-live-tmux-fg/tmux.sock with -S (own HOME, TMPDIR and TMUX_TMPDIR,
+# -f /dev/null), and the run ends with kill-server and rm -rf of that literal root.
+set -eu
+
+[ "${SKU_LIVE:-}" = 1 ] || {
+  echo "refusing: set SKU_LIVE=1 to run the live tmux foreground test" >&2
+  exit 2
+}
+
+R=/tmp/sku-live-tmux-fg
+here=$(cd "$(dirname "$0")" && pwd -P)
+REPO=$(cd "$here/../.." && pwd -P)
+case "$REPO" in
+  *[!A-Za-z0-9/._-]*)
+    echo "refusing: repo path has characters that cannot be typed into a pane shell safely: $REPO" >&2
+    exit 2
+    ;;
+esac
+
+say() { printf '+ %s\n' "$*" >&2; }
+die() {
+  echo "FATAL: $*" >&2
+  exit 1
+}
+
+TMUX_BIN=$(command -v tmux) || die "tmux is not on PATH"
+NVIM=$(command -v nvim) || die "nvim is not on PATH"
+NODE_BIN=${SKU_NODE:-}
+BASH_BIN=${SKU_BASH:-}
+case "$NODE_BIN" in /*) ;; *) die "preflight: set SKU_NODE to the absolute path of a node binary" ;; esac
+case "$BASH_BIN" in /*) ;; *) die "preflight: set SKU_BASH to the absolute path of a bash binary" ;; esac
+[ -x "$NODE_BIN" ] || die "preflight: $NODE_BIN is not executable"
+[ -x "$BASH_BIN" ] || die "preflight: $BASH_BIN is not executable"
+[ -x /usr/bin/script ] || die "preflight: /usr/bin/script is not executable"
+[ -x /usr/bin/perl ] || die "preflight: /usr/bin/perl is not executable"
+[ -e "$R" ] && die "$R already exists; remove it yourself after looking at it"
+
+# tmux on Linux prints a list's tab separators as "_" unless the client's locale is UTF-8. C.UTF-8 is the UTF-8 locale a
+# minimal Linux has; macOS has en_US.UTF-8.
+case "$(uname -s)" in
+  Linux) LOCALE=C.UTF-8 ;;
+  *) LOCALE=en_US.UTF-8 ;;
+esac
+
+CREATED=0
+SOCK="$R/tmux.sock"
+ISO_PATH="$R/bin:/usr/bin:/bin"
+USER_NAME=$(id -un)
+TM_ENV="-i HOME=$R/home TMPDIR=$R/tmp TMUX_TMPDIR=$R/tmp PATH=$ISO_PATH LANG=$LOCALE TERM=xterm-256color
+  SHELL=/bin/sh USER=$USER_NAME LOGNAME=$USER_NAME"
+
+tm_env() {
+  # shellcheck disable=SC2086
+  env $TM_ENV "$@"
+}
+
+tm() {
+  say tmux -S "$SOCK" -f /dev/null "$@"
+  tm_env "$TMUX_BIN" -S "$SOCK" -f /dev/null "$@"
+}
+
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM
+  if [ "$CREATED" = 1 ]; then
+    tm kill-server 2>/dev/null || true
+    sleep 1
+    say rm -rf /tmp/sku-live-tmux-fg
+    rm -rf /tmp/sku-live-tmux-fg
+  fi
+  exit "$status"
+}
+trap cleanup EXIT INT TERM
+
+say mkdir "$R"
+mkdir "$R"
+CREATED=1
+mkdir "$R/bin" "$R/home" "$R/tmp" "$R/work" "$R/out"
+ln -s "$TMUX_BIN" "$R/bin/tmux"
+
+cat >"$R/loop.sh" <<'LOOP'
+while IFS= read -r line; do printf 'got:%s\n' "$line"; done
+LOOP
+cat >"$R/idle.sh" <<'IDLE'
+while :; do sleep 60; done
+IDLE
+cat >"$R/titled.js" <<'NODE'
+process.title = "titled tool";
+let rest = "";
+process.stdin.on("data", (chunk) => {
+  const lines = (rest + chunk).split("\n");
+  rest = lines.pop();
+  for (const line of lines) process.stdout.write("got:" + line + "\n");
+});
+NODE
+for name in plainstub averyverylongtoolname aliasstub; do
+  cp "$BASH_BIN" "$R/bin/$name"
+  "$R/bin/$name" -c 'exit 0' </dev/null || die "preflight: a copy of $BASH_BIN does not run (on macOS give SKU_BASH a Homebrew bash)"
+done
+# plainstub on a terminal of its own, through script(1), whose arguments differ between macOS and util-linux.
+if [ "$(uname -s)" = Linux ]; then
+  printf '#!/bin/sh\nexec /usr/bin/script -q -c "%s %s" /dev/null\n' "$R/bin/plainstub" "$R/loop.sh" >"$R/bin/inner"
+else
+  printf '#!/bin/sh\nexec /usr/bin/script -q /dev/null %s %s\n' "$R/bin/plainstub" "$R/loop.sh" >"$R/bin/inner"
+fi
+chmod 755 "$R/bin/inner"
+
+cat >"$R/drive.lua" <<'EOF'
+-- Driver run by headless nvim outside the mux. Environment: SKU_REPO, SKU_OUT, SKU_SOCK, SKU_PANES (name=pane pairs).
+local repo, out, sock = os.getenv("SKU_REPO"), os.getenv("SKU_OUT"), os.getenv("SKU_SOCK")
+vim.opt.rtp:prepend(repo)
+
+local function log(line)
+  local file = assert(io.open(out, "a"))
+  file:write(line .. "\n")
+  file:close()
+end
+local function check(name, ok, detail)
+  log((ok and "PASS " or "FAIL ") .. name .. (ok and "" or (": " .. vim.inspect(detail))))
+end
+local function observe(name, value)
+  log("OBSERVE " .. name .. " = " .. vim.inspect(value))
+end
+local function tmux(...)
+  local res = vim.system({ "tmux", "-S", sock, "-f", "/dev/null", ... }, { text = true }):wait()
+  return vim.trim(res.stdout or ""), res.code
+end
+local function screen(pane)
+  return (tmux("capture-pane", "-p", "-J", "-t", pane))
+end
+local function format(pane, fmt)
+  return (tmux("display-message", "-p", "-t", pane, fmt))
+end
+
+local panes = {}
+for pair in (os.getenv("SKU_PANES") or ""):gmatch("%S+") do
+  local name, id = pair:match("^(%w+)=(%%%d+)$")
+  panes[name] = id
+end
+
+local function run()
+  require("sidekick-ultra").setup({
+    herdr = { enabled = false },
+    rex = { enabled = false },
+    zellij = { enabled = false },
+    tmux = { socket = sock },
+    tools = {
+      plain = { cmd = { "plainstub" } },
+      -- Which tool runs is not what this run checks. nvim reads the kernel's 15-byte name on Linux and the whole name
+      -- on macOS, so the prefix matches both.
+      long = { cmd = { "averyverylongtoolname" }, is_proc = "^averyverylongto" },
+      -- nvim reads argv0 (foo) on macOS and the file name on Linux.
+      aliased = { cmd = { "aliasstub" }, is_proc = [[^\(aliasstub\|foo\)$]] },
+      titled = { cmd = { "titled" }, is_proc = "^titled tool$" },
+    },
+  })
+  local registry = require("sidekick-ultra.registry")
+  local backend = registry.backend("tmux")
+  check("tmux backend registered", backend ~= nil)
+  if not backend then
+    return
+  end
+
+  local function listed()
+    local by_pane = {}
+    for _, s in ipairs(registry.discover()) do
+      by_pane[s.pane] = s
+    end
+    return by_pane
+  end
+
+  -- What tmux, ps and nvim say about each row, for the log.
+  for _, name in ipairs({ "own", "typed", "background", "suspended", "inner", "long", "aliased", "titled" }) do
+    local pane = panes[name]
+    observe(name .. " #{pane_tty} #{pane_current_command}", format(pane, "#{pane_tty} #{pane_current_command}"))
+  end
+
+  local before = listed()
+  local front = before[panes.suspended]
+  check("the suspended row is a session while it is in front", front ~= nil and front.tool == "plain", before)
+  if front then
+    local term = vim.system({ "ps", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-p", tostring(front.pid) }, { text = true }):wait()
+    observe("suspended row in front: ps pgid tpgid tty", term.stdout)
+  end
+
+  tmux("send-keys", "-t", panes.suspended, "C-z")
+  vim.wait(1500)
+  if front then
+    local term = vim.system({ "ps", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-p", tostring(front.pid) }, { text = true }):wait()
+    observe("suspended row after C-z: ps pgid tpgid tty", term.stdout)
+  end
+  local after = listed()
+  for _, name in ipairs({ "own", "typed", "long", "aliased", "titled" }) do
+    check(name .. " is a session", after[panes[name]] ~= nil, after)
+  end
+  for _, name in ipairs({ "background", "suspended", "inner" }) do
+    check(name .. " is not a session", after[panes[name]] == nil, after[panes[name]])
+  end
+  local n = 0
+  for _ in pairs(after) do
+    n = n + 1
+  end
+  check("nothing else is a session", n == 5, after)
+
+  if front then
+    local ok, err = backend.send(front, "late-live")
+    check("a send to the suspended tool is refused", ok == nil and err ~= nil and err.id == "backend_error", err)
+    observe("refusal", err and err.msg)
+    vim.wait(500)
+    check("the suspended pane got nothing", screen(panes.suspended):find("late-live", 1, true) == nil, screen(panes.suspended))
+  end
+  for _, name in ipairs({ "own", "typed", "long", "aliased", "titled" }) do
+    local session = after[panes[name]]
+    if session then
+      local text = name .. "-live"
+      local ok, err = backend.send(session, text)
+      check("send to " .. name, ok ~= nil, err)
+      ok, err = backend.submit(session)
+      check("submit to " .. name, ok ~= nil, err)
+      local got = vim.wait(1500, function()
+        return screen(panes[name]):find("got:" .. text, 1, true) ~= nil
+      end, 100)
+      check(name .. " read the text", got, screen(panes[name]))
+    end
+  end
+  check("no paste buffer is left", tmux("list-buffers") == "", tmux("list-buffers"))
+end
+
+local ok, err = pcall(run)
+if not ok then
+  log("FAIL driver error: " .. tostring(err))
+end
+log("DONE")
+vim.cmd("qa!")
+EOF
+
+# --- server and panes ----------------------------------------------------------------------------------------------
+# The first window is a plain shell that holds the session; each row is a window of its own. default-command keeps the
+# typed windows non-login, so no profile puts host directories in front of the stubs.
+tm new-session -d -s main -x 200 -y 50 -c "$R/work" /bin/sh
+tm set-option -g default-command /bin/sh
+own_window() { tm new-window -d -t main: -c "$R/work" -P -F '#{pane_id}' -- "$@"; }
+typed_window() {
+  p=$(tm new-window -d -t main: -c "$R/work" -P -F '#{pane_id}')
+  tm send-keys -t "$p" -l "$1"
+  tm send-keys -t "$p" Enter
+  echo "$p"
+}
+P_OWN=$(own_window "$R/bin/plainstub" "$R/loop.sh")
+P_TYPED=$(typed_window "plainstub $R/loop.sh")
+P_BG=$(typed_window "plainstub $R/idle.sh & sleep 600")
+P_SUSP=$(typed_window "plainstub $R/loop.sh")
+P_INNER=$(typed_window "inner")
+P_LONG=$(own_window "$R/bin/averyverylongtoolname" "$R/loop.sh")
+P_ALIASED=$(own_window "$BASH_BIN" -c "exec -a foo $R/bin/aliasstub $R/loop.sh")
+P_TITLED=$(own_window "$NODE_BIN" "$R/titled.js")
+PANES="own=$P_OWN typed=$P_TYPED background=$P_BG suspended=$P_SUSP inner=$P_INNER long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED"
+for pair in $PANES; do
+  case "${pair#*=}" in %[0-9]*) ;; *) die "could not read a pane id from tmux: '$pair'" ;; esac
+done
+echo "platform: $(uname -sr), $("$TMUX_BIN" -V), $("$NVIM" --version | head -n 1), node $("$NODE_BIN" --version)"
+echo "panes: $PANES"
+sleep 2
+
+say nvim "(headless, output $R/out/drive.txt)"
+tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" \
+  /usr/bin/perl -e 'alarm 120; exec @ARGV' -- "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua" || true
+
+fail=0
+cat "$R/out/drive.txt" 2>/dev/null || {
+  echo "FAIL no output"
+  fail=1
+}
+if grep -q '^FAIL' "$R/out/drive.txt" 2>/dev/null; then fail=1; fi
+grep -q '^DONE' "$R/out/drive.txt" 2>/dev/null || fail=1
+if [ "$fail" = 0 ]; then
+  echo "LIVE tmux foreground: all checks passed"
+else
+  echo "LIVE tmux foreground: FAILED"
+fi
+exit "$fail"
