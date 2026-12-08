@@ -17,6 +17,8 @@
 #   long       the stub averyverylongtoolname (21 bytes) is the pane's own process             a session
 #   aliased    the stub aliasstub run by bash's exec -a foo                                   a session
 #   titled     a node script that sets process.title to "titled tool"                         a session
+#   started    the plugin's own start of a one-word tool, with dash as tmux's default shell
+#              (dash forks a bare -c word): the tool is a session and a send reaches it      a session
 # The bash stubs are copies of SKU_BASH running a loop of builtins that prints "got:<line>" for each line it reads, so
 # a stub stays its own process and never runs what it reads. The node stub does the same.
 #
@@ -57,6 +59,7 @@ case "$BASH_BIN" in /*) ;; *) die "preflight: set SKU_BASH to the absolute path 
 [ -x "$BASH_BIN" ] || die "preflight: $BASH_BIN is not executable"
 [ -x /usr/bin/script ] || die "preflight: /usr/bin/script is not executable"
 [ -x /usr/bin/perl ] || die "preflight: /usr/bin/perl is not executable"
+[ -x /bin/dash ] || die "preflight: /bin/dash is not executable"
 [ -e "$R" ] && die "$R already exists; remove it yourself after looking at it"
 
 # tmux on Linux prints a list's tab separators as "_" unless the client's locale is UTF-8. C.UTF-8 is the UTF-8 locale a
@@ -128,10 +131,13 @@ else
   printf '#!/bin/sh\nexec /usr/bin/script -q /dev/null %s %s\n' "$R/bin/plainstub" "$R/loop.sh" >"$R/bin/inner"
 fi
 chmod 755 "$R/bin/inner"
+# The one-word command the started row runs: a script that execs plainstub on the loop, so the pid stays the same.
+printf '#!/bin/sh\nexec %s %s\n' "$R/bin/plainstub" "$R/loop.sh" >"$R/bin/startstub"
+chmod 755 "$R/bin/startstub"
 
 cat >"$R/drive.lua" <<'EOF'
 -- Driver run by headless nvim outside the mux. Environment: SKU_REPO, SKU_OUT, SKU_SOCK, SKU_PANES (name=pane pairs),
--- SKU_AGAIN_FIRST (the pid of the suspended first copy in the "again" row).
+-- SKU_AGAIN_FIRST (the pid of the suspended first copy in the "again" row), SKU_MAIN_PANE (the first window's pane).
 local repo, out, sock = os.getenv("SKU_REPO"), os.getenv("SKU_OUT"), os.getenv("SKU_SOCK")
 vim.opt.rtp:prepend(repo)
 
@@ -177,6 +183,7 @@ local function run()
       -- nvim reads argv0 (foo) on macOS and the file name on Linux.
       aliased = { cmd = { "aliasstub" }, is_proc = [[^\(aliasstub\|foo\)$]] },
       titled = { cmd = { "titled" }, is_proc = "^titled tool$" },
+      started = { cmd = { "startstub" }, is_proc = "^plainstub$" },
     },
   })
   local registry = require("sidekick-ultra.registry")
@@ -256,6 +263,34 @@ local function run()
     end
   end
   check("no paste buffer is left", tmux("list-buffers") == "", tmux("list-buffers"))
+
+  -- The started row: the plugin's own start, as if nvim ran in the first window's pane of the private server. tmux runs
+  -- the one-word command through its default shell, which the run set to dash.
+  vim.env.TMUX, vim.env.TMUX_PANE = sock .. ",0,0", os.getenv("SKU_MAIN_PANE")
+  check("inside() with TMUX naming the private server", backend.inside() == true)
+  observe("default-shell", (tmux("show-options", "-gv", "default-shell")))
+  local started, start_err = registry.start(require("sidekick-ultra.tools").get("started"))
+  check("start a one-word tool", started ~= nil, start_err)
+  if started then
+    local session
+    vim.wait(3000, function()
+      session = listed()[started.pane]
+      return session ~= nil
+    end, 100)
+    check("the started tool is a session", session ~= nil, listed())
+    if session then
+      observe("started: root pid, session pid", { started.pid, session.pid })
+      check("the shell exec'd the tool: it is the pane's own process", session.pid == started.pid, session)
+      local ok, err = backend.send(session, "started-live")
+      check("send to started", ok ~= nil, err)
+      ok, err = backend.submit(session)
+      check("submit to started", ok ~= nil, err)
+      local got = vim.wait(1500, function()
+        return screen(started.pane):find("got:started-live", 1, true) ~= nil
+      end, 100)
+      check("started read the text", got, screen(started.pane))
+    end
+  end
 end
 
 local ok, err = pcall(run)
@@ -269,8 +304,9 @@ EOF
 # --- server and panes ----------------------------------------------------------------------------------------------
 # The first window is a plain shell that holds the session; each row is a window of its own. default-command keeps the
 # typed windows non-login, so no profile puts host directories in front of the stubs.
-tm new-session -d -s main -x 200 -y 50 -c "$R/work" /bin/sh
+MAIN_PANE=$(tm new-session -d -s main -x 200 -y 50 -c "$R/work" -P -F '#{pane_id}' /bin/sh)
 tm set-option -g default-command /bin/sh
+tm set-option -g default-shell /bin/dash
 own_window() { tm new-window -d -t main: -c "$R/work" -P -F '#{pane_id}' -- "$@"; }
 typed_window() {
   p=$(tm new-window -d -t main: -c "$R/work" -P -F '#{pane_id}')
@@ -299,7 +335,7 @@ P_ALIASED=$(own_window "$BASH_BIN" -c "exec -a foo $R/bin/aliasstub $R/loop.sh")
 P_TITLED=$(own_window "$NODE_BIN" "$R/titled.js")
 PANES="own=$P_OWN typed=$P_TYPED background=$P_BG suspended=$P_SUSP inner=$P_INNER nojc=$P_NOJC again=$P_AGAIN"
 PANES="$PANES long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED"
-for pair in $PANES; do
+for pair in main=$MAIN_PANE $PANES; do
   case "${pair#*=}" in %[0-9]*) ;; *) die "could not read a pane id from tmux: '$pair'" ;; esac
 done
 echo "platform: $(uname -sr), $("$TMUX_BIN" -V), $("$NVIM" --version | head -n 1), node $("$NODE_BIN" --version)"
@@ -308,6 +344,7 @@ sleep 2
 
 say nvim "(headless, output $R/out/drive.txt)"
 tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" SKU_AGAIN_FIRST="$AGAIN_FIRST" \
+  SKU_MAIN_PANE="$MAIN_PANE" \
   /usr/bin/perl -e 'alarm 120; exec @ARGV' -- "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua" || true
 
 fail=0
