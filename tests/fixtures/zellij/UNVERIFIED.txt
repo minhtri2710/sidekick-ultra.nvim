@@ -1,93 +1,40 @@
-These fixtures are partly verified. The D8 probe (2026-11-05, zellij 0.45.1, private socket dir, panes running /bin/sh,
-/bin/cat, /bin/sleep and a byte recorder) printed the shapes below; ids, paths, session names and the pane commands
-are placeholders. The probe log is ~/.paseo/reports/sidekick-ultra/reviews/d8-probe-zellij.log.
+Provenance of the zellij fixtures and what is still open. zellij 0.45.1 (2026-11-05) and 0.46.1 (2026-12-02)
+printed these shapes on a private socket dir, with panes running /bin/sh, /bin/cat, /bin/sleep and stub agents. Ids,
+paths, session names and pane commands are placeholders. tests/backends/zellij_spec.lua pins how the backend reads each
+one; lua/sidekick-ultra/backends/zellij.lua says what it relies on (no pid, argv0 matching, the write-chars guard,
+the empty-answer rule, the no-room error).
 
-Verified by the probe:
-  list_panes_*.json        `zellij --session S action list-panes --all --json --command --state` -> a JSON array of
-                           panes with id, is_plugin, is_focused, exited, exit_status, is_held, title, tab_id, tab_name,
-                           terminal_command, plugin_url, ... A terminal pane adds pane_command ("/bin/sh",
-                           "/bin/sleep 300": the running command line) and pane_cwd. There is no pid. Plugin panes
-                           (is_plugin true) share ids with terminal panes: plugin 0 and terminal 0 coexist.
-  new_pane.txt             `new-pane --direction right --no-focus ...` prints "terminal_N" and leaves focus alone.
-  `write-chars --pane-id terminal_N -- TEXT`
-                           no Enter, LF stays LF, a leading "-" is safe after "--". To a missing pane it exits 0 and
-                           drops the text, which is why send checks the pane first.
-  `send-keys --pane-id terminal_N Enter`, `focus-pane-id terminal_N`
-                           worked as the backend uses them.
-  A missing session        exit 1 with "Session '...' not found".
-  `list-sessions -n -s`    printed one session name per line (list_sessions.txt) while a session existed.
+Shapes zellij printed:
+  list_panes_a.json, list_panes_a_started.json, list_panes_b.json
+                           `zellij --session S action list-panes --all --json --command --state` -> an array of panes
+                           with id, is_plugin, is_focused, exited, exit_status, is_held, title, tab_id, tab_name,
+                           terminal_command, plugin_url. A terminal pane adds pane_command (the running command line)
+                           and pane_cwd; there is no pid. Plugin and terminal panes share ids. A held pane (its command
+                           ended) is exited true with no pane_command. 0.46.1 adds attention, command_state,
+                           is_collapsed, nested_session_name and program_status, which the backend does not read.
+  new_pane.txt             `new-pane --direction right --no-focus ...` prints `terminal_N` and leaves focus alone.
+  list_sessions.txt        `list-sessions -n -s`: one session name per line.
 
-Settled by the live run at 24c6bd1 (~/.paseo/reports/sidekick-ultra/reviews/d8-zellij-24c6bd1.log, outside phase):
-  `list-sessions -n -s` with no session
-                           exit 1, empty stdout, stderr "No active zellij sessions found." The backend's guess matches.
-  pane_command argv0 of a stub started as `exec -a claude /bin/bash stub` (bash stub, new-pane with an absolute path)
-                           "claude" and "codex": discovery, attach and the argv0 match worked. The stubs are now
-                           `exec -a <name> /bin/dd`; the next live run must show that argv0 again.
-  `write-chars` to a missing pane
-                           exit 0 (reproduced), so the send guard is needed.
-  send, focus, the gone-pane guard, the not_in_mux refusal
-                           all passed. "submit presses Enter" failed because the old stub could not record a CR
-                           (bash `read` turns CR into LF); the new stub records raw bytes with dd.
+Seen live and relied on, with no fixture of their own:
+  `write-chars --pane-id terminal_N -- TEXT` presses no Enter, keeps LF, and takes a leading "-" after "--"; to a
+  missing pane it exits 0 and drops the text, which is why send checks the pane first. `send-keys --pane-id
+  terminal_N Enter` and `focus-pane-id terminal_N` work as the backend uses them.
+  Socket files are named by a hash under ZELLIJ_SOCKET_DIR/contract_version_1/, not by the session name.
+  No session: `list-sessions` exits 1 with "No active zellij sessions found." A missing session: exit 1 with
+  "Session 'S' not found." (0.46.1 adds the active sessions).
+  A stub started as `exec -a <name> /bin/dd`, a tool typed into a shell pane, and a tool started with env all show
+  their own name as argv0 of pane_command; a python script stub shows "Python", a node one "node".
+  With no client attached, is_focused is never cleared on the pane focus left; the backend does not read it.
+  A background session gets its layout from `--layout F attach --create-background S`; `new-tab` in a session with
+  no client makes a 0x0 tab in 0.45.1, so tests/live/zellij.sh builds every tab from the creation layout.
 
-Settled by the live run at 3231491 (d8-zellij-3231491.log, setup only):
-  `new-tab` in a session with no attached client
-                           does not work in 0.45.1: the tab is 0x0 ("Not enough room for panes", zellij issues 5594 and
-                           5664), its panes never show in list-panes, and one list-panes printed nothing. The live script
-                           now builds all its tabs from a layout at session creation.
-
-Still unverified (the live run, tests/live/zellij.sh, must settle each):
-  an empty answer of list-panes or list-sessions (exit 0, nothing printed)
-                           seen once in the 3231491 run (list-panes). Cause unknown: the server's 1 s wait ends with an
-                           error to stderr and a non-zero exit in the source, but the run recorded no stderr. The backend
-                           treats it as "zellij did not answer" (a backend_error), never as no panes or no sessions; the
-                           script prints each empty answer with its exit code and first stderr line and retries it.
-  the active tab after a cross-tab focus-pane-id
-                           the live run at 36e69a8 observed `{ 0 }`: list-tabs --json exited 0 and no tab was flagged
-                           active (the active tab id was nil; vim.inspect drops a trailing nil). So the `active` flag is
-                           not set, or not set that way, in a session with no attached client; the focus checks read
-                           is_focused for panes of one tab only, and they passed. Whether is_focused is per tab or per
-                           client is not known, and the same run showed nvim's pane still flagged focused in its own
-                           tab after the focus moved to another tab.
-  `new-pane` that prints no id
-                           at 24c6bd1 (inside start) and at 58637a7 (setup) a `new-pane --direction right` exited 0 with
-                           empty stdout. Both were the 4th right split of a headless session 50 columns wide. Reading
-                           zellij v0.45.1 (zellij-server/src/tab/mod.rs): with no room to split, zellij closes the
-                           freshly spawned pane and returns Ok, so no pane exists and no id is printed; with floating
-                           panes visible, or a floating target pane, it returns early with nothing created. The server
-                           also waits only 1 s for the pane (route.rs), so a slow server could print nothing for a
-                           pane it did create. The backend's error says all of this. The live script keeps nvim's tab
-                           roomy (its stubs are in other tabs of the creation layout), and records one deliberate
-                           no-room split in the "gone" tab: exit, stdout, stderr first line, pane counts before and
-                           after, and the tab's panes.
-  list-panes on an exited (resurrectable) session
-                           `list-sessions -s` may name it. The backend skips a session whose list-panes fails with
-                           "Session '...' not found" (exit 1) and reports every other failure.
+Still unverified (tests/live/zellij.sh must settle each):
+  an empty answer of list-panes or list-sessions
+                           exit 0 with nothing printed, seen once. Cause unknown; the backend reports it as "zellij did
+                           not answer" and never as no panes or no sessions.
   focus-pane-id for a pane in another tab
-                           the live run at 36e69a8 ran focus-pane-id on a pane in another tab (tab 1, from nvim's tab 0)
-                           and is_focused moved between the two panes of that tab. No tab was flagged active, so that the
-                           visible tab switched is not shown (design 11 left "go-to-tab-by-id first" open).
-
-Settled on 2026-12-02 against zellij 0.46.1 (probes on a private socket dir and a passing tests/live/zellij.sh):
-  which way gives the layout to a background session
-                           `--layout F attach --create-background S` (layout-flag) held; pane names show as `title`,
-                           and every creation-layout pane had a real size.
-  stub argv0 of `exec -a <name> /bin/dd`
-                           "claude" and "codex"; the argv0 gate passed.
-  pane_command for a tool started with env
-                           start saw the tool as argv0 within its 2 s wait (121 ms), and the session ran at once.
-  socket files             named by a hash under ZELLIJ_SOCKET_DIR/contract_version_1/, not by the session name.
-  list-panes               the fields the backend reads (id, is_plugin, exited, pane_command, pane_cwd) are unchanged;
-                           0.46.1 adds attention, command_state, is_collapsed, nested_session_name and program_status.
-  pane_command of a held pane
-                           a pane whose command ended is exited true, is_held true, exit_status 0 and has no
-                           pane_command, as the exited fixture assumes.
-  pane_command of a tool typed into a shell pane
-                           shows the tool (argv0 "claude"); discovery found it.
-  script tools             a python script stub's argv0 is "Python" and a node one's is "node"; discovery matched both
-                           by script name.
-  a missing session        exit 1, stderr "Session 'S' not found. The following sessions are active:" and the list.
-  `new-pane` with no room  exit 0, empty stdout, stderr "No room for a new pane". With floating panes visible it exits 2
-                           with "Cannot split a pane while floating panes are visible".
-  is_focused               with no client attached it is never cleared on the pane focus left, so several panes of one
-                           tab can be flagged; only a pane's false -> true change shows a focus move. The plugin does
-                           not read is_focused.
+                           is_focused moves inside that tab, but list-tabs flags no tab active with no client attached,
+                           so that the visible tab switches is not shown.
+  list-panes on an exited (resurrectable) session
+                           `list-sessions -s` may name it; the backend skips it only on exit 1 with
+                           "Session '...' not found".

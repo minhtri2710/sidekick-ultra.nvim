@@ -187,14 +187,14 @@ One entry per attached session, with `state` set when the backend reports one. T
 
 ## Health
 
-`:checkhealth sidekick-ultra` checks the Neovim version against 0.11.2, and reports each backend (enabled, binary path and where it came from, server settings by variable name only), whether Neovim runs inside it, for tmux and zellij also their version (`tmux -V`, `zellij --version`), whether `rex.server` and `tmux.socket` are set, whether start is available (the backend `start` would use, or why there is none), whether the textobjects queries are available, and which tools are installed.
+`:checkhealth sidekick-ultra` checks the Neovim version against the floor in Requirements, and reports each backend (enabled, binary path and where it came from, server settings by variable name only), whether Neovim runs inside it, for tmux and zellij also their version (`tmux -V`, `zellij --version`), whether `rex.server` and `tmux.socket` are set, whether start is available (the backend `start` would use, or why there is none), whether the textobjects queries are available, and which tools are installed.
 
 ## Development
 
 ```sh
 make check        # stylua --check, selene, and the test suite
 make typecheck    # lua-language-server on lua/, against the runtime of nvim on PATH (CI: 0.12.6)
-make test-floor   # the suite under Neovim 0.11.2, fetched into .tests/ (or NVIM_FLOOR=/path/to/nvim)
+make test-floor   # the suite under the floor Neovim, fetched into .tests/ (or NVIM_FLOOR=/path/to/nvim)
 ```
 
 `scripts/test` clones mini.test at a pinned commit into `.tests/deps`, runs the specs in an isolated HOME with stub `herdr`, `rex`, `tmux` and `zellij` binaries first on `PATH` (a stub that is reached prints `stub reached` and exits 97), and bounds the run at 300 s. The backend contract is documented in `lua/sidekick-ultra/backend.lua`.

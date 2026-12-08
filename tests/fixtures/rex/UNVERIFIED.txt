@@ -1,64 +1,51 @@
-These fixtures are partly verified. The delivery-3 live runs (2026-11-05: run 2 on main 65ba6a5, run 3 on main
-faa1286) read a private rex server with stub agents. The CLI reported version 0.0.1793377904-ge6592f (Rex Beta build
-1696). Field names and nesting follow what those runs printed; ids, pids, paths and the user are placeholders.
+Provenance of the rex fixtures and what is still open. A live rex printed these shapes: the Rex Beta CLI
+0.0.1793377904-ge6592f (2026-11-05) and rex 0.1.0-preview.27 (2026-12-02, macOS; the script fields also on Windows,
+on a GitHub runner). Ids, pids, paths and the user are placeholders. tests/backends/rex_spec.lua pins how the backend
+reads each shape; lua/sidekick-ultra/backends/rex.lua says what it relies on.
 
-Verified live:
+Seen live:
   ls.json, ls_empty.json   `rex ls --json` -> .sessions[].{session_id,label}
-  view_a/view_b.json       `rex api call -s S session.view` -> windows -> layers{layer_id,kind,bounds,layout} ->
-                           blocks{block_id,label,creator_name,flavor,host_id,owner?}. Each layer holds one block and
-                           a one-block layout (layout.block_id).
-  view_split.json          run 3: a layer holding two blocks, its layout a split{split_id,direction,ratio,before,after}
-                           with a block_id in each half. The backend ignores layout and reads every entry of a layer's
-                           blocks list; rex_spec routes this view to pin that.
-  process_claude/codex/shell.json
-                           `rex block call ... process` -> {last_exit,child,foreground,home}. foreground is
-                           {pid,user_id,user,name,path,invoked_path,argv0,cwd}; there is no `ancestors`. A stub run
-                           through bash reported name "bash" and argv0 "claude"; name "2.1.308" for a real Claude
-                           Code block is firstmate's finding, not seen live.
-  process_bad.json         a deliberately malformed reply (string pid), not a rex shape.
-  status_empty.json        `rex block call ... program_status` -> {"records":[]}
-  `rex send -- TEXT` without Enter
-                           run 3 (faa1286): the driver sent text with no newline. After send, both blocks showed the
-                           text and no `got:` line; after submit, each showed exactly one `got: <text>`. So send does
-                           not press Enter.
-  `whoami` and `api call server.stop` worked as the live script uses them (the backend calls neither). The `split` and
-  `focus` flags from `--help` worked as the backend uses them.
-  a script tool before it sets its title
-                           rex 0.1.0-preview.27 (2026-12-02, macOS): a node script that never sets a title reports
-                           name "node", argv0 the node binary and `script` the path as launched (`.../bin/gemini`
-                           through a bin-link, `.../dist/index.js` when run directly). On Windows (GitHub runner) it
-                           reports name "node.exe", argv0 "node" and the script's path. `python3 -m aider` reports name
-                           "Python", argv0 the framework binary and no `script`; the backend then reads the module with ps
-                           (rex.list found aider live on macOS; not on Windows, which has no ps).
-
-Still unverified:
-  `script` for a python script file and for code
-                           only a node script (reported) and `python3 -m` (not reported) were seen. That rex reports
-                           `python3 /x/bin/aider` as `script` is assumed; rex_spec pins only how the backend reads such
-                           a script. That rex reports none for `-e`/`-c` code is assumed and pinned by no row: the
-                           `-e`/`-c` rows give no script and pin how the backend reads the ps line.
-  rediscovery of a two-block layer
-                           the shape was seen live; discovery over it is pinned by the spec only.
-  status_working/blocked/blocked_other.json
-                           a non-empty program_status. Blocked: no stub could raise a record. The record fields
-                           {state,kind,app,msg,owner.pid} are firstmate's findings on rex API revision 5
-                           (~/Work/firstmate/docs/verification/runtime-backends.md, section Rex). status_bad.json is
-                           malformed on purpose.
-
-Settled on 2026-12-02 against rex 0.1.0-preview.27 (commit e48af6d, /Applications/Rex.app; the Rex Beta bundle is no
-longer installed). The shapes below were read by probes on a private server; tests/live/rex.sh then passed using them,
-but saves none of these replies:
-  environment of a block   TERM_PROGRAM=rex, REX_BLOCK and REX_BIN_DIR; no REX_SESSION. inside() needs only
-                           TERM_PROGRAM and REX_BLOCK, and start reads the session of nvim's block first.
+  view_a.json, view_b.json, view_split.json
+                           `rex api call -s S session.view` -> windows -> layers{layer_id,kind,bounds,layout} ->
+                           blocks{block_id,label,creator_name,flavor,host_id,owner?}. A layer holds one block, or two
+                           under a split layout (view_split.json). The backend reads every entry of a layer's blocks
+                           and ignores layout. 0.1.0-preview.27 adds rect, focused_block_id and active_window_id, which
+                           the backend does not read.
   inspect.json             `rex block inspect BLOCK --json` -> {session_id, block{block_id,label,creator_name,flavor,
                            host_id,placement,window_id}, api{...}}. The api schema is trimmed to {}.
-  process_none.json        a block whose command exited non-zero stays; `process` exits 0 with
-                           {last_exit{exit_code,error}, home} and no foreground or child. A block whose command exited
-                           0 is removed, and `process` on it exits 3 with `block target "BLOCK" not found`. rex
-                           exits 3 for every target not found (an unknown or malformed block id, a missing session,
-                           session.view on it); an unreachable server gives 4, an unknown method 1.
   split.json               `rex split --json` -> {anchor_id, block_ids, split_ids, revision}; anchor_id is the block
-                           split from. `--split` takes right, left, above or below.
-  ls.json, view_*.json, process_*.json, status_empty.json
-                           same shapes; session.view adds rect, focused_block_id and active_window_id, which the
-                           backend does not read.
+                           split from.
+  process_claude.json, process_codex.json, process_shell.json, process_none.json
+                           `rex block call ... process` -> {last_exit,child,foreground,home}; foreground is
+                           {pid,user_id,user,name,path,invoked_path,argv0,cwd}. A block whose command exited non-zero
+                           stays, with last_exit and no foreground or child (process_none.json).
+  status_empty.json        `rex block call ... program_status` -> {"records":[]}
+
+Seen live and relied on, with no fixture of their own:
+  `rex send -- TEXT` does not press Enter; `send-key ... enter` does. The `split` and `focus` flags work as the
+  backend uses them; `--split` takes right, left, above or below.
+  A block's environment holds TERM_PROGRAM=rex, REX_BLOCK and REX_BIN_DIR, and no REX_SESSION.
+  A block whose command exited 0 is removed; `process` on it exits 3 ("block target ... not found"). rex exits 3 for
+  every target not found, 4 when no server answers, 1 for an unknown method.
+  A node script that has not set a title reports name "node" (Windows: "node.exe"), argv0 the node binary ("node" on
+  Windows) and `script` the path as launched. `python3 -m aider` reports name "Python" and no `script`.
+
+Written by hand:
+  process_bad.json, status_bad.json
+                           malformed on purpose.
+  process_claude.json's name "2.1.308"
+                           a real Claude Code block reports its version as its name. This is firstmate's finding
+                           (~/Work/firstmate/docs/verification/runtime-backends.md, section Rex); the live runs used
+                           stubs.
+  status_working.json, status_blocked.json, status_blocked_other.json
+                           a non-empty program_status. No stub could raise a record; the fields
+                           {state,kind,app,msg,owner.pid} are firstmate's findings on rex API revision 5 (same file).
+
+Still unverified:
+  `script` for a python script file, and for -e/-c code
+                           only a node script (reported) and `python3 -m` (not reported) were seen. rex_spec pins how
+                           the backend reads a reported python script. That rex reports none for -e/-c code is
+                           assumed; those rows pin how the backend reads the ps line instead.
+  rediscovery of a two-block layer
+                           the shape was seen live; discovery over it is pinned by the spec only.
+  program_status records   see the hand-written status fixtures above.

@@ -8,7 +8,9 @@ local tools = require("sidekick-ultra.tools")
 
 local M = {}
 
-local NVIM_FLOOR = "0.11.2"
+---The oldest Neovim supported: :checkhealth requires it, and scripts/nvim-floor reads this line to fetch it for
+---`make test-floor` and CI.
+M.NVIM_FLOOR = "0.11.2"
 
 ---Report the version `<bin> <flag>` prints, and warn when it is older than the backend's minimum.
 ---@param name string
@@ -104,10 +106,10 @@ function M.check()
   local cfg = config.get()
 
   health.start("sidekick-ultra")
-  if vim.fn.has("nvim-" .. NVIM_FLOOR) == 1 then
-    health.ok("Neovim >= " .. NVIM_FLOOR)
+  if vim.fn.has("nvim-" .. M.NVIM_FLOOR) == 1 then
+    health.ok("Neovim >= " .. M.NVIM_FLOOR)
   else
-    health.error(("Neovim >= %s is required"):format(NVIM_FLOOR))
+    health.error(("Neovim >= %s is required"):format(M.NVIM_FLOOR))
   end
 
   health.start("backends")
