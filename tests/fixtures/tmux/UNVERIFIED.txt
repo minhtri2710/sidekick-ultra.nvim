@@ -11,8 +11,9 @@ Shapes tmux printed:
   display_pane_gone.txt     `display-message -p -t %999 '#{pane_in_mode}'` for a missing pane: empty stdout (exit 0 is
                             inferred, stderr was not recorded). The backend reads it as "pane not found".
   no server                 `list-panes -a` against a socket path with no server lists nothing and notifies nothing.
-                            The log did not record which stderr line tmux printed, so both stderr fixtures for it are
-                            hand-written (see below).
+  stderr_no_socket.txt      `error connecting to ... (No such file or directory)`, exit 1, for a missing socket.
+  stderr_no_server.txt      `no server running on ...`, exit 1, for a socket that is bound but nobody answers
+                            (both from the live run of 2026-12-08, tmux 3.8).
   list_panes.txt, list_panes_foreground.txt
                             the fifth field `#{pane_current_command}` is the foreground program in the kernel's short
                             form (ucomm): the shell while the program is suspended or in the background; `node` for a
@@ -23,16 +24,13 @@ Shapes tmux printed:
 Seen live and relied on, with no fixture of their own: `load-buffer -` then `paste-buffer -d -r -S` delivers
 text with LF kept, no CR and an ESC byte as the byte, and leaves no buffer; `send-keys Enter` adds the CR; a pane in
 copy mode is left first; `select-window -t %N ; select-pane -t %N` makes %N active; a bare `tmux` in a pane reaches
-that pane's server. tmux 3.7 is the floor (README, the health warning).
+that pane's server; a node and a python script stub, each the own process of a pane, are found by their script name
+(live run of 2026-12-08). tmux 3.7 is the floor (README, the health warning).
 
 Malformed on purpose: list_panes_bad_fields.txt, list_panes_bad_id.txt, list_panes_bad_pid.txt,
 list_panes_tab_in_path.txt (a path holding a tab), list_panes_empty.txt.
 
 Still unverified:
-  stderr_no_server.txt, stderr_no_socket.txt
-                            hand-written: `no server running on ...` (a socket nobody answers) and `error connecting
-                            to ... (No such file or directory)` (a missing socket). The first has not been seen from a
-                            real tmux; which one tmux printed in the live run was not recorded.
   display_session.txt       hand-written: `display-message -p -t $TMUX_PANE '#{session_name}'` output was never seen
                             from a real tmux. No client is attached to the private server, so the live run logs it
                             as UNVERIFIABLE.
@@ -46,5 +44,3 @@ Still unverified:
                             `#{pane_start_path}` when pane_current_path is empty: the branch was never taken live.
   ucomm on Linux            `#{pane_current_command}` and `ps -o ucomm=` were compared on macOS only.
   real AI CLIs              the live runs used stubs; the specs' ps answers for a real Claude Code are hand-written.
-  script tools              node and python script stubs (tests/live/tmux.sh) are pinned by the unit specs; no
-                            passing live run with them is recorded.
