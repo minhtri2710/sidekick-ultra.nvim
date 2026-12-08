@@ -12,13 +12,17 @@
 #   suspended  plainstub typed into a shell, then C-z: a session before, refused send after   not a session
 #   inner      plainstub inside script(1), so on a terminal of its own                        not a session
 #   nojc       plainstub typed with & into a shell without job control (set +m): it joins
-#              the shell's foreground group, but the shell leads it and reads the terminal    not a session
+#              the shell's foreground group with stdin /dev/null, but the shell leads it and
+#              reads the terminal                                                             not a session
 #   again      plainstub typed, suspended with C-z, then typed again: the second copy         a session, the 2nd pid
 #   long       the stub averyverylongtoolname (21 bytes) is the pane's own process             a session
 #   aliased    the stub aliasstub run by bash's exec -a foo                                   a session
 #   titled     a node script that sets process.title to "titled tool"                         a session
 #   started    the plugin's own start of a one-word tool, with dash as tmux's default shell
 #              (dash forks a bare -c word): the tool is a session and a send reaches it      a session
+#   npx        npx runs a local node bin; npm leads the group and waits, the tool reads the
+#              terminal                                                                       a session, node's pid
+#   wrapped    sh -c "plainstub ...; :" forks plainstub and waits                             a session
 # The bash stubs are copies of SKU_BASH running a loop of builtins that prints "got:<line>" for each line it reads, so
 # a stub stays its own process and never runs what it reads. The node stub does the same.
 #
@@ -56,6 +60,8 @@ BASH_BIN=${SKU_BASH:-}
 case "$NODE_BIN" in /*) ;; *) die "preflight: set SKU_NODE to the absolute path of a node binary" ;; esac
 case "$BASH_BIN" in /*) ;; *) die "preflight: set SKU_BASH to the absolute path of a bash binary" ;; esac
 [ -x "$NODE_BIN" ] || die "preflight: $NODE_BIN is not executable"
+NPX_BIN=$(dirname "$NODE_BIN")/npx
+[ -x "$NPX_BIN" ] || NPX_BIN=$(command -v npx) || die "preflight: no npx beside $NODE_BIN or on PATH"
 [ -x "$BASH_BIN" ] || die "preflight: $BASH_BIN is not executable"
 [ -x /usr/bin/script ] || die "preflight: /usr/bin/script is not executable"
 [ -x /usr/bin/perl ] || die "preflight: /usr/bin/perl is not executable"
@@ -73,8 +79,10 @@ CREATED=0
 SOCK="$R/tmux.sock"
 ISO_PATH="$R/bin:/usr/bin:/bin"
 USER_NAME=$(id -un)
+# npm runs offline from its own cache under the root: the npx row runs a bin from $R/work/node_modules only.
 TM_ENV="-i HOME=$R/home TMPDIR=$R/tmp TMUX_TMPDIR=$R/tmp PATH=$ISO_PATH LANG=$LOCALE TERM=xterm-256color
-  SHELL=/bin/sh USER=$USER_NAME LOGNAME=$USER_NAME"
+  SHELL=/bin/sh USER=$USER_NAME LOGNAME=$USER_NAME npm_config_cache=$R/npmcache npm_config_offline=true
+  npm_config_update_notifier=false"
 
 tm_env() {
   # shellcheck disable=SC2086
@@ -104,6 +112,8 @@ mkdir "$R"
 CREATED=1
 mkdir "$R/bin" "$R/home" "$R/tmp" "$R/work" "$R/out"
 ln -s "$TMUX_BIN" "$R/bin/tmux"
+ln -s "$NODE_BIN" "$R/bin/node"
+ln -s "$NPX_BIN" "$R/bin/npx"
 
 cat >"$R/loop.sh" <<'LOOP'
 while IFS= read -r line; do printf 'got:%s\n' "$line"; done
@@ -120,6 +130,16 @@ process.stdin.on("data", (chunk) => {
   for (const line of lines) process.stdout.write("got:" + line + "\n");
 });
 NODE
+# The npx row's package: a local bin that prints "got:<line>" for each line it reads.
+mkdir -p "$R/work/node_modules/toolstub" "$R/work/node_modules/.bin"
+printf '{"name":"toolstub","version":"1.0.0","bin":{"toolstub":"cli.js"}}\n' >"$R/work/node_modules/toolstub/package.json"
+{
+  echo '#!/usr/bin/env node'
+  sed -n '2,$p' "$R/titled.js"
+} >"$R/work/node_modules/toolstub/cli.js"
+chmod 755 "$R/work/node_modules/toolstub/cli.js"
+ln -s ../toolstub/cli.js "$R/work/node_modules/.bin/toolstub"
+printf '{"name":"work","version":"1.0.0"}\n' >"$R/work/package.json"
 for name in plainstub averyverylongtoolname aliasstub; do
   cp "$BASH_BIN" "$R/bin/$name"
   "$R/bin/$name" -c 'exit 0' </dev/null || die "preflight: a copy of $BASH_BIN does not run (on macOS give SKU_BASH a Homebrew bash)"
@@ -184,6 +204,7 @@ local function run()
       aliased = { cmd = { "aliasstub" }, is_proc = [[^\(aliasstub\|foo\)$]] },
       titled = { cmd = { "titled" }, is_proc = "^titled tool$" },
       started = { cmd = { "startstub" }, is_proc = "^plainstub$" },
+      npxtool = { cmd = { "npx", "toolstub" }, is_proc = "^toolstub$" },
     },
   })
   local registry = require("sidekick-ultra.registry")
@@ -202,7 +223,7 @@ local function run()
   end
 
   -- What tmux, ps and nvim say about each row, for the log.
-  for _, name in ipairs({ "own", "typed", "background", "suspended", "inner", "nojc", "again", "long", "aliased", "titled" }) do
+  for _, name in ipairs({ "own", "typed", "background", "suspended", "inner", "nojc", "again", "long", "aliased", "titled", "npx", "wrapped" }) do
     local pane = panes[name]
     observe(name .. " #{pane_tty} #{pane_current_command}", format(pane, "#{pane_tty} #{pane_current_command}"))
   end
@@ -222,7 +243,7 @@ local function run()
     observe("suspended row after C-z: ps pgid tpgid tty", term.stdout)
   end
   local after = listed()
-  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled" }) do
+  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled", "npx", "wrapped" }) do
     check(name .. " is a session", after[panes[name]] ~= nil, after)
   end
   for _, name in ipairs({ "background", "suspended", "inner", "nojc" }) do
@@ -232,7 +253,13 @@ local function run()
   for _ in pairs(after) do
     n = n + 1
   end
-  check("nothing else is a session", n == 6, after)
+  check("nothing else is a session", n == 8, after)
+  local npx = after[panes.npx]
+  if npx then
+    local root = tonumber(format(panes.npx, "#{pane_pid}"))
+    observe("npx: pane pid (npm), session pid", { root, npx.pid })
+    check("npx: the session is the tool under npm, not npm", npx.tool == "npxtool" and npx.pid ~= root, npx)
+  end
   local again = after[panes.again]
   if again then
     -- The pane runs two copies: the first suspended, the second in front. The session must be the second.
@@ -248,7 +275,7 @@ local function run()
     vim.wait(500)
     check("the suspended pane got nothing", screen(panes.suspended):find("late-live", 1, true) == nil, screen(panes.suspended))
   end
-  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled" }) do
+  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled", "npx", "wrapped" }) do
     local session = after[panes[name]]
     if session then
       local text = name .. "-live"
@@ -333,14 +360,16 @@ tm send-keys -t "$P_AGAIN" Enter
 P_LONG=$(own_window "$R/bin/averyverylongtoolname" "$R/loop.sh")
 P_ALIASED=$(own_window "$BASH_BIN" -c "exec -a foo $R/bin/aliasstub $R/loop.sh")
 P_TITLED=$(own_window "$NODE_BIN" "$R/titled.js")
+P_NPX=$(own_window "$R/bin/npx" toolstub)
+P_WRAPPED=$(own_window /bin/sh -c "plainstub $R/loop.sh; :")
 PANES="own=$P_OWN typed=$P_TYPED background=$P_BG suspended=$P_SUSP inner=$P_INNER nojc=$P_NOJC again=$P_AGAIN"
-PANES="$PANES long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED"
+PANES="$PANES long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED npx=$P_NPX wrapped=$P_WRAPPED"
 for pair in main=$MAIN_PANE $PANES; do
   case "${pair#*=}" in %[0-9]*) ;; *) die "could not read a pane id from tmux: '$pair'" ;; esac
 done
 echo "platform: $(uname -sr), $("$TMUX_BIN" -V), $("$NVIM" --version | head -n 1), node $("$NODE_BIN" --version)"
 echo "panes: $PANES"
-sleep 2
+sleep 4
 
 say nvim "(headless, output $R/out/drive.txt)"
 tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" SKU_AGAIN_FIRST="$AGAIN_FIRST" \
