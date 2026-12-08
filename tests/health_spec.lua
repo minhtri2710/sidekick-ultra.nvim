@@ -1,5 +1,6 @@
 local exec = require("sidekick-ultra.exec")
 local fake = require("tests.helpers.fake")
+local readme = require("tests.helpers.readme")
 
 local expect = MiniTest.expect
 
@@ -75,11 +76,7 @@ describe("health", function()
 
   -- README's Requirements line is the floor users read; scripts/nvim-floor reads health.lua's, so the two must agree.
   it("documents in the README the floor it enforces", function()
-    local root = vim.fs.dirname(vim.fs.dirname(vim.uv.fs_realpath(debug.getinfo(1, "S").source:sub(2))))
-    local documented = vim.iter(vim.fn.readfile(root .. "/README.md")):find(function(l)
-      return l:match("^%- Neovim >= ") ~= nil
-    end)
-    expect.equality(documented, "- Neovim >= " .. require("sidekick-ultra.health").NVIM_FLOOR)
+    expect.equality(readme.lines("^%- Neovim >= "), { "- Neovim >= " .. require("sidekick-ultra.health").NVIM_FLOOR })
   end)
 
   it("reports disabled backends without loading them", function()
