@@ -101,23 +101,65 @@ local function script_of(pid)
   return script
 end
 
----The terminal of process `pid`, from one `ps` call: the foreground process group of its terminal (`tpgid`) and the
----terminal as ps names it, without /dev/ (`ttys005` on macOS, `pts/4` on Linux; with none, a tpgid of 0 and `??` on
----macOS, -1 and `?` on Linux, seen live). A process leads its terminal's foreground group when the tpgid is its pid.
+---The terminal of process `pid`, from one `ps` call: its process group (`pgid`), the foreground process group of its
+---terminal (`tpgid`) and the terminal as ps names it, without /dev/ (`ttys005` on macOS, `pts/4` on Linux; with none, a
+---tpgid of 0 and `??` on macOS, -1 and `?` on Linux, seen live). A process belongs to its terminal's foreground group
+---when its pgid is the tpgid, and leads it when the tpgid is its pid.
 ---@param pid integer
----@return { tpgid: integer, tty: string }? term nil when the process is gone
+---@return { pgid: integer, tpgid: integer, tty: string }? term nil when the process is gone
 ---@return sidekick_ultra.Error? err
 function M.terminal(pid)
-  local argv = { "ps", "-o", "tpgid=", "-o", "tty=", "-p", tostring(pid) }
+  local argv = { "ps", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-p", tostring(pid) }
   local res, err = ps_of(argv, pid)
   if not res then
     return nil, err
   end
-  local tpgid, tty = res.stdout:match("^%s*(%-?%d+)%s+(%S+)%s*$")
-  if not tpgid then
+  local pgid, tpgid, tty = res.stdout:match("^%s*(%d+)%s+(%-?%d+)%s+(%S+)%s*$")
+  if not pgid then
     return nil, exec.result_error(argv, res, ("ps printed no terminal for pid %d"):format(pid))
   end
-  return { tpgid = tonumber(tpgid), tty = tty }
+  return { pgid = tonumber(pgid), tpgid = tonumber(tpgid), tty = tty }
+end
+
+---Whether this system shows a process's open files under /proc/<pid>/fd (Linux), read once. Elsewhere (macOS) `lsof`
+---reads them. Specs set it to reach the other path.
+M.PROC_FD = vim.uv.fs_stat("/proc/self/fd") ~= nil
+
+---The file that fd 0 (stdin) of process `pid` names: its terminal (`/dev/ttys005`, `/dev/pts/4`), `/dev/tty` when it
+---was opened by that name, `/dev/null` for a job that a shell without job control runs with `&` (all seen live). On
+---Linux one readlink of /proc/<pid>/fd/0; elsewhere one `/usr/sbin/lsof -w -a -p <pid> -d 0 -Fn` call (macOS keeps lsof
+---there, outside a minimal PATH), which exits 1 and prints
+---nothing for a pid that is gone or has no fd 0 (seen live on macOS).
+---@param pid integer
+---@return string? path nil when the process is gone or has no fd 0
+---@return sidekick_ultra.Error? err
+function M.stdin(pid)
+  if M.PROC_FD then
+    local path, msg, code = vim.uv.fs_readlink(("/proc/%d/fd/0"):format(pid))
+    if path then
+      return path
+    end
+    if code == "ENOENT" then
+      return nil
+    end
+    return nil, errors.new("backend_error", ("cannot read fd 0 of pid %d: %s"):format(pid, tostring(msg)))
+  end
+  local argv = { "/usr/sbin/lsof", "-w", "-a", "-p", tostring(pid), "-d", "0", "-Fn" }
+  local res, err = exec.run(argv)
+  if not res then
+    return nil, err
+  end
+  if res.code == 1 and res.stdout == "" then
+    return nil
+  end
+  if res.code ~= 0 then
+    return nil, exec.result_error(argv, res, ("lsof exited with %d for pid %d"):format(res.code, pid))
+  end
+  local path = res.stdout:match("\nn([^\n]+)")
+  if not path then
+    return nil, exec.result_error(argv, res, ("lsof printed no file for fd 0 of pid %d"):format(pid))
+  end
+  return path
 end
 
 ---The bins an npm package maps to `script` in its package.json: npm names a tool's shim (`<tool>.cmd` on Windows) or

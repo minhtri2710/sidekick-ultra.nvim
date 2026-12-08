@@ -22,7 +22,10 @@ Shapes tmux printed:
                             live run of 2026-12-08 (tmux 3.8 on macOS and on Linux): the foreground rule kept the pane's
                             own tool and a typed one, dropped a background, a suspended, an inner-terminal one and one
                             run with & by a shell without job control, and found a copy started after a suspended one,
-                            whatever the program's name (long, set by exec -a, a process title).
+                            whatever the program's name (long, set by exec -a, a process title). ps's `pgid=` and the
+                            stdin of a group member (lsof -Fn on macOS, /proc/<pid>/fd/0 on Linux) were seen in the live
+                            runs of 2026-12-08 and 2026-12-09: a tool under npx or a wrapper that does not exec it is a member whose
+                            stdin is the pane's terminal; a job a shell without job control runs with & has /dev/null.
   list_panes_linked.txt     after `link-window`, `list-panes -a` prints a pane once per session that links its window.
 
 Seen live and relied on, with no fixture of their own: `load-buffer -` then `paste-buffer -d -r -S` delivers
