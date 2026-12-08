@@ -11,6 +11,9 @@
 #   background plainstub typed into a shell with &                                            not a session
 #   suspended  plainstub typed into a shell, then C-z: a session before, refused send after   not a session
 #   inner      plainstub inside script(1), so on a terminal of its own                        not a session
+#   nojc       plainstub typed with & into a shell without job control (set +m): it joins
+#              the shell's foreground group, but the shell leads it and reads the terminal    not a session
+#   again      plainstub typed, suspended with C-z, then typed again: the second copy         a session, the 2nd pid
 #   long       the stub averyverylongtoolname (21 bytes) is the pane's own process             a session
 #   aliased    the stub aliasstub run by bash's exec -a foo                                   a session
 #   titled     a node script that sets process.title to "titled tool"                         a session
@@ -127,7 +130,8 @@ fi
 chmod 755 "$R/bin/inner"
 
 cat >"$R/drive.lua" <<'EOF'
--- Driver run by headless nvim outside the mux. Environment: SKU_REPO, SKU_OUT, SKU_SOCK, SKU_PANES (name=pane pairs).
+-- Driver run by headless nvim outside the mux. Environment: SKU_REPO, SKU_OUT, SKU_SOCK, SKU_PANES (name=pane pairs),
+-- SKU_AGAIN_FIRST (the pid of the suspended first copy in the "again" row).
 local repo, out, sock = os.getenv("SKU_REPO"), os.getenv("SKU_OUT"), os.getenv("SKU_SOCK")
 vim.opt.rtp:prepend(repo)
 
@@ -191,7 +195,7 @@ local function run()
   end
 
   -- What tmux, ps and nvim say about each row, for the log.
-  for _, name in ipairs({ "own", "typed", "background", "suspended", "inner", "long", "aliased", "titled" }) do
+  for _, name in ipairs({ "own", "typed", "background", "suspended", "inner", "nojc", "again", "long", "aliased", "titled" }) do
     local pane = panes[name]
     observe(name .. " #{pane_tty} #{pane_current_command}", format(pane, "#{pane_tty} #{pane_current_command}"))
   end
@@ -211,17 +215,24 @@ local function run()
     observe("suspended row after C-z: ps pgid tpgid tty", term.stdout)
   end
   local after = listed()
-  for _, name in ipairs({ "own", "typed", "long", "aliased", "titled" }) do
+  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled" }) do
     check(name .. " is a session", after[panes[name]] ~= nil, after)
   end
-  for _, name in ipairs({ "background", "suspended", "inner" }) do
+  for _, name in ipairs({ "background", "suspended", "inner", "nojc" }) do
     check(name .. " is not a session", after[panes[name]] == nil, after[panes[name]])
   end
   local n = 0
   for _ in pairs(after) do
     n = n + 1
   end
-  check("nothing else is a session", n == 5, after)
+  check("nothing else is a session", n == 6, after)
+  local again = after[panes.again]
+  if again then
+    -- The pane runs two copies: the first suspended, the second in front. The session must be the second.
+    local first = tonumber(os.getenv("SKU_AGAIN_FIRST"))
+    observe("again: first (suspended) pid, session pid", { first, again.pid })
+    check("again is the copy in front, not the suspended one", again.pid ~= first, { first = first, session = again.pid })
+  end
 
   if front then
     local ok, err = backend.send(front, "late-live")
@@ -230,7 +241,7 @@ local function run()
     vim.wait(500)
     check("the suspended pane got nothing", screen(panes.suspended):find("late-live", 1, true) == nil, screen(panes.suspended))
   end
-  for _, name in ipairs({ "own", "typed", "long", "aliased", "titled" }) do
+  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled" }) do
     local session = after[panes[name]]
     if session then
       local text = name .. "-live"
@@ -272,10 +283,22 @@ P_TYPED=$(typed_window "plainstub $R/loop.sh")
 P_BG=$(typed_window "plainstub $R/idle.sh & sleep 600")
 P_SUSP=$(typed_window "plainstub $R/loop.sh")
 P_INNER=$(typed_window "inner")
+P_NOJC=$(typed_window "set +m; plainstub $R/idle.sh & sleep 600")
+P_AGAIN=$(typed_window "plainstub $R/loop.sh")
+sleep 1
+tm send-keys -t "$P_AGAIN" C-z
+sleep 1
+# The suspended copy's pid, for the driver: the one plainstub below the pane's shell so far.
+AGAIN_ROOT=$(tm display-message -p -t "$P_AGAIN" '#{pane_pid}')
+AGAIN_FIRST=$(pgrep -P "$AGAIN_ROOT" | head -n 1)
+case "$AGAIN_FIRST" in [0-9]*) ;; *) die "could not read the suspended copy's pid in $P_AGAIN" ;; esac
+tm send-keys -t "$P_AGAIN" -l "plainstub $R/loop.sh"
+tm send-keys -t "$P_AGAIN" Enter
 P_LONG=$(own_window "$R/bin/averyverylongtoolname" "$R/loop.sh")
 P_ALIASED=$(own_window "$BASH_BIN" -c "exec -a foo $R/bin/aliasstub $R/loop.sh")
 P_TITLED=$(own_window "$NODE_BIN" "$R/titled.js")
-PANES="own=$P_OWN typed=$P_TYPED background=$P_BG suspended=$P_SUSP inner=$P_INNER long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED"
+PANES="own=$P_OWN typed=$P_TYPED background=$P_BG suspended=$P_SUSP inner=$P_INNER nojc=$P_NOJC again=$P_AGAIN"
+PANES="$PANES long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED"
 for pair in $PANES; do
   case "${pair#*=}" in %[0-9]*) ;; *) die "could not read a pane id from tmux: '$pair'" ;; esac
 done
@@ -284,7 +307,7 @@ echo "panes: $PANES"
 sleep 2
 
 say nvim "(headless, output $R/out/drive.txt)"
-tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" \
+tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" SKU_AGAIN_FIRST="$AGAIN_FIRST" \
   /usr/bin/perl -e 'alarm 120; exec @ARGV' -- "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua" || true
 
 fail=0
