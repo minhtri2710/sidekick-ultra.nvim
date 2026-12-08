@@ -7,11 +7,11 @@
 ---python interpreter costs one plugin `ps` call, to read the script it runs (see proc); no other argv and no environment
 ---is read.
 ---
----A pane is kept only when the matched process is its foreground program: the matched pid's kernel short name
----(`ps -o ucomm=`, one call per matched pane) must equal `#{pane_current_command}`, which tmux reports in the same
----form. A tool that is suspended or in the background, or runs inside another program's terminal, is not listed. `send`
----makes the same check again before it pastes, since an attached session outlives the tool's time in the foreground.
----`#{pane_current_command}` and `ucomm` were compared on macOS only; Linux is unverified.
+---A pane is kept only when the matched process is its foreground program: its process group is the foreground group of
+---its terminal, and that terminal is the pane's (`#{pane_tty}`); one `ps` call per matched pane reads the group, the
+---terminal's foreground group and the terminal. A tool that is suspended or in the background, or runs inside another
+---program's terminal, is not listed. `send` makes the same check again before it pastes, since an attached session
+---outlives the tool's time in the foreground. No name is compared (see `in_front`).
 local errors = require("sidekick-ultra.errors")
 local exec = require("sidekick-ultra.exec")
 local proc = require("sidekick-ultra.proc")
@@ -31,7 +31,7 @@ local LIST_FORMAT = table.concat({
   "#{pane_pid}",
   "#{session_name}",
   "#{pane_dead}",
-  "#{pane_current_command}",
+  "#{pane_tty}",
   "#{?pane_current_path,#{pane_current_path},#{pane_start_path}}",
 }, "\t")
 local START_FORMAT = "#{pane_id}\t#{pane_pid}"
@@ -106,6 +106,23 @@ end
 ---@return sidekick_ultra.Error? err
 local function run(args, opts)
   return exec.check(argv_of(args), opts)
+end
+
+---Whether process `pid` is the foreground program of the pane whose terminal is `pane_tty`: its process group is the
+---terminal's foreground group, and that terminal is the pane's, so a tool inside another program's terminal (script(1),
+---another Neovim's `:terminal`) is not. No name is compared: tmux names a pane's program after argv[0] of the group
+---leader on Linux (cut at the first space) and after the kernel's 15-byte name on macOS, while ps's short name is 15
+---bytes on Linux and 16 on macOS, so the names differ for a long program name, `exec -a` or a process title (seen live).
+---@param pid integer
+---@param pane_tty string `#{pane_tty}`: /dev/ttys005 on macOS, /dev/pts/4 on Linux
+---@return boolean? front nil when the process is gone
+---@return sidekick_ultra.Error? err a failing ps
+local function in_front(pid, pane_tty)
+  local term, err = proc.terminal(pid)
+  if not term then
+    return nil, err
+  end
+  return term.pgid == term.tpgid and "/dev/" .. term.tty == pane_tty
 end
 
 ---@param root integer
@@ -192,12 +209,12 @@ function M.list(configured)
       if name then
         ---@cast pid -nil
         ---@cast proc_name -nil
-        local ucomm, ucomm_err = proc.ucomm(pid)
-        if ucomm_err then
-          return nil, ucomm_err
+        local front, front_err = in_front(pid, f[5])
+        if front_err then
+          return nil, front_err
         end
-        -- A vanished pid (nil ucomm) or a tool that is not the foreground program is no session.
-        if ucomm == f[5] then
+        -- A vanished pid (nil) or a tool that is not the foreground program is no session.
+        if front then
           if cwd == "" then
             return nil, errors.new("backend_error", "tmux printed no working directory for pane " .. f[1])
           end
@@ -317,31 +334,31 @@ end
 
 ---The tool of an attached session may have been suspended or sent to the background since discovery; its pid still
 ---passes the registry's liveness check. Text pasted then would reach the shell, which runs it. So before a send the
----session's pid must still be the pane's foreground program (the rule `list` applies): one `display-message` and one
----`ps`.
+---session's pid must still be the pane's foreground program (the rule `list` applies, see `in_front`): one
+---`display-message` and one `ps`.
 ---@param session sidekick_ultra.TmuxSession
 ---@return true? ok
 ---@return sidekick_ultra.Error? err
 local function require_foreground(session)
-  local command, err = display(session.pane, "#{pane_current_command}")
-  if not command then
+  local pane_tty, err = display(session.pane, "#{pane_tty}")
+  if not pane_tty then
     return nil, err
   end
-  local ucomm, ucomm_err = proc.ucomm(session.pid)
-  if ucomm_err then
-    return nil, ucomm_err
+  local front, front_err = in_front(session.pid, pane_tty)
+  if front_err then
+    return nil, front_err
   end
-  if not ucomm then
+  if front == nil then
     return nil, errors.new("backend_error", ("tmux pane %s: the tool's process is gone"):format(session.pane))
   end
-  if ucomm ~= command then
+  if not front then
     return nil,
       errors.new(
         "backend_error",
-        ("tmux pane %s: the tool is not the foreground program (pane runs %s, the tool is %s)"):format(
+        ("tmux pane %s: the tool (pid %d) is not the foreground program of %s"):format(
           session.pane,
-          command,
-          ucomm
+          session.pid,
+          pane_tty
         )
       )
   end
