@@ -385,10 +385,23 @@ local function run()
     check("and reports nothing", #notified == 0, notified)
     local list, err = backend.list(tools.all())
     observe("list with no server", { list, err })
+    -- What tmux prints for a missing socket and for a socket nobody answers (bound, never listening), the two shapes the
+    -- backend reads as no server (stderr_no_socket.txt, stderr_no_server.txt).
+    local dead = os.getenv("SKU_CWD") .. "/dead.sock"
+    local pipe = assert(vim.uv.new_pipe())
+    assert(pipe:bind(dead))
+    for _, path in ipairs({ os.getenv("SKU_CWD") .. "/absent.sock", dead }) do
+      local res = vim.system({ "tmux", "-S", path, "-f", "/dev/null", "list-panes", "-a" }, { text = true }):wait()
+      observe("list-panes -a on " .. vim.fs.basename(path), { code = res.code, stderr = vim.trim(res.stderr or "") })
+    end
+    pipe:close()
   elseif phase == "start" then
     check("inside() is true in the pane", backend.inside() == true)
     check("start_backend picks tmux", (registry.start_backend()) == backend)
     local before = pane_count()
+    -- The basic phase focused the claude pane, which shares this window, so nvim's pane need not be the active one.
+    local window = format(shell_pane, "#{window_id}")
+    local active_before = format(window, "#{pane_id}")
     local session, err = registry.start(tools.get("claude"))
     check("start returns a session", session ~= nil, err)
     if not session then
@@ -402,10 +415,11 @@ local function run()
       format(session.pane, "#{window_id}") == format(shell_pane, "#{window_id}"),
       { format(session.pane, "#{window_id}"), format(shell_pane, "#{window_id}") }
     )
+    check("start left the new pane unfocused", format(session.pane, "#{pane_active}") == "0", session.pane)
     check(
-      "start left focus on nvim's pane, not the new one",
-      format(session.pane, "#{pane_active}") == "0" and format(shell_pane, "#{pane_active}") == "1",
-      { format(session.pane, "#{pane_active}"), format(shell_pane, "#{pane_active}") }
+      "start left the focus on the pane that had it",
+      format(window, "#{pane_id}") == active_before,
+      { before = active_before, after = format(window, "#{pane_id}") }
     )
     check("attach started session", registry.attach(session) == true)
     vim.wait(1500)
