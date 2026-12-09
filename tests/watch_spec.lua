@@ -167,11 +167,12 @@ describe("watch", function()
     flush()
     vim.cmd("split")
     open(file_b)
-    -- The watcher picks up the new buffer after its resync debounce.
+    -- The watcher picks up the new buffer after its resync debounce. It names the directory as vim.fs.dirname does
+    -- (forward slashes on Windows), so compare in that form, as edit() does.
     expect.equality(
       vim.wait(3000, function()
         return vim.iter(vim.tbl_values(started)):any(function(watcher)
-          return watcher.dir == dir_b
+          return watcher.dir == vim.fs.dirname(file_b)
         end)
       end, 1),
       true
