@@ -51,9 +51,10 @@ describe("scripts/nvim-floor", function()
   end)
 
   it("names the commands a fetch lacks before it fetches", function()
-    local res, curl = floor("Linux", "x86_64", { "sed", "dirname" }, { "perl", "shasum" })
+    -- Neither shasum nor sha256sum: the check falls back to naming sha256sum, as Fedora has no shasum.
+    local res, curl = floor("Linux", "x86_64", { "sed", "dirname" }, { "perl" })
     expect.equality({ res.code, curl }, { 1, false })
-    expect.equality(res.stderr:match("not on PATH:([^\n]*)"), " tar")
+    expect.equality(res.stderr:match("not on PATH:([^\n]*)"), " tar sha256sum")
   end)
 
   it("names a missing cygpath on Windows, with every other missing command, before it fetches", function()
