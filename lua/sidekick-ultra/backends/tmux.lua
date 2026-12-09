@@ -2,8 +2,8 @@
 ---probed against tmux 3.8; what the live run must still settle is listed in tests/fixtures/tmux/UNVERIFIED.txt.
 ---
 ---tmux reports a pane's root process (`pane_pid`), not an agent, so a tool is found by walking that process's tree in
----nvim (`nvim_get_proc_children`, `nvim_get_proc`). On Unix Neovim answers those from its own fallback, which runs `ps`
----and `pgrep` itself (`vim._os_proc_info`, `vim._os_proc_children`). On top of that, a process whose name is a node or
+---nvim (`nvim_get_proc_children`, and `proc.name` for each name). On Unix Neovim answers the children from its own
+---fallback, which runs `pgrep` itself (`vim._os_proc_children`). On top of that, a process whose name is a node or
 ---python interpreter costs one plugin `ps` call, to read the script it runs (see proc); no other argv and no environment
 ---is read.
 ---
