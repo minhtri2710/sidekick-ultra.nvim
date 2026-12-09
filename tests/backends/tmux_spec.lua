@@ -84,8 +84,8 @@ end
 
 ---A process table for `proc.name` / `nvim_get_proc_children`: pid -> { name, kids }. A pid without an entry is
 ---unreadable (no name, and the children read fails). A list of names is a process that execs on: each read of its name
----gives the next one, and the last one stays.
----@param procs table<integer, { name: string|string[], kids?: integer[] }>
+---gives the next one, and the last one stays. A function is called at each read for the name.
+---@param procs table<integer, { name: string|string[]|fun(): string, kids?: integer[] }>
 ---@return fun() restore
 ---@return table<integer, integer> visits how many times each pid's children were read
 local function fake_procs(procs)
@@ -97,6 +97,9 @@ local function fake_procs(procs)
     if p and type(p.name) == "table" then
       reads[pid] = math.min((reads[pid] or 0) + 1, #p.name)
       return p.name[reads[pid]]
+    end
+    if p and type(p.name) == "function" then
+      return p.name()
     end
     return p and p.name
   end
@@ -141,16 +144,15 @@ local function fake_clock(interrupt_at)
   return sleeps
 end
 
----`n` of start's sleeps: 50 ms each (exec.START_STEP_MS, written out so a change to it fails the rows that pin how
----often start reads the tree), during which only fast events run.
----@param n integer
+---start's sleeps (see helper.start_sleeps), during which only fast events run: the first `n`, or with `bound` every
+---sleep of a wait that reaches it.
+---@param n? integer
+---@param bound? integer
 ---@return table[]
-local function steps(n)
-  local list = {}
-  for i = 1, n do
-    list[i] = { 50, true }
-  end
-  return list
+local function steps(n, bound)
+  return vim.tbl_map(function(ms)
+    return { ms, true }
+  end, helper.start_sleeps(n, bound))
 end
 
 describe("tmux backend", function()
@@ -910,7 +912,7 @@ describe("tmux backend", function()
           exec.DEFAULT_TIMEOUT_MS
         ),
       })
-      expect.equality(sleeps, steps(exec.DEFAULT_TIMEOUT_MS / 50))
+      expect.equality(sleeps, steps(nil, exec.DEFAULT_TIMEOUT_MS))
     end)
 
     describe("a failing ps", function()
@@ -1099,11 +1101,12 @@ describe("tmux backend", function()
       expect.equality(#rec.calls, 1)
     end)
 
-    it("records the tool's own process when the tree already runs it", function()
+    it("records the tool's own process when the tree already runs it, without a sleep", function()
+      local sleeps = fake_clock()
       rec = record({ ["split-window"] = SPLIT })
       use_procs({ [58500] = { name = "zsh", kids = { 58501 } }, [58501] = { name = "claude" } })
       local session = tmux.start(tools.get("claude"), { cwd = "/w", env = {} })
-      expect.equality({ session.pid, session.proc_name }, { 58501, "claude" })
+      expect.equality({ session.pid, session.proc_name, sleeps }, { 58501, "claude", {} })
     end)
 
     -- tmux prints the new pane once it has forked the root, which then runs its exec chain: the default shell's -c, a
@@ -1120,6 +1123,23 @@ describe("tmux backend", function()
       expect.equality(sleeps, steps(1))
     end)
 
+    -- An exec chain ends within a few ms (seen live on Linux: under 4 ms). Start reads again 1 ms after its first
+    -- read, then 2, 4, ... ms apart, so a tool that runs 3 ms after the split is recorded after 3 ms, not one full
+    -- 50 ms step later.
+    it("records a tool that runs a few ms after the split within those few ms", function()
+      local sleeps = fake_clock()
+      rec = record({ ["split-window"] = SPLIT })
+      use_procs({
+        [58500] = {
+          name = function()
+            return vim.uv.hrtime() / 1e6 < 3 and "sh" or "claude"
+          end,
+        },
+      })
+      local session = tmux.start(tools.get("claude"), { cwd = "/w", env = {} })
+      expect.equality({ session.pid, session.proc_name, sleeps }, { 58500, "claude", steps(2) })
+    end)
+
     it("fails at its bound, naming the pane left open, while only another tool runs", function()
       local sleeps = fake_clock()
       rec = record({ ["split-window"] = SPLIT })
@@ -1132,7 +1152,7 @@ describe("tmux backend", function()
           exec.DEFAULT_TIMEOUT_MS
         ),
       })
-      expect.equality(sleeps, steps(exec.DEFAULT_TIMEOUT_MS / 50))
+      expect.equality(sleeps, steps(nil, exec.DEFAULT_TIMEOUT_MS))
     end)
 
     it("returns the tmux error and creates nothing else when split-window fails", function()
