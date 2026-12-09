@@ -1,0 +1,123 @@
+local fake = require("tests.helpers.fake")
+local registry = require("sidekick-ultra.registry")
+local watch = require("sidekick-ultra.watch")
+
+local expect = MiniTest.expect
+
+-- The spec lets the OS's file events through to the watcher (inotify, FSEvents, ReadDirectoryChangesW) and waits on
+-- conditions, never on elapsed time: the watcher's own callback having run for a file, and its debounce timers having
+-- fired. Each wait has this bound only to turn a hang into a failure. Reaching it means the OS kept an event from the
+-- watcher for a minute, so a user would not see the reload either.
+local BOUND_MS = 60000
+
+local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
+
+---Directories the watcher started a handle on -> file name -> how often the watcher's callback ran for it.
+---@type table<string, table<string, integer>>
+local seen = {}
+---The timers created while the spies are in place: the watcher's debounce timers.
+---@type uv.uv_timer_t[]
+local timers = {}
+
+---Spy on the watcher's handles and timers without changing them: each fs_event handle is the real one, and its
+---callback runs the watcher's own callback first, then counts the event.
+local function spy()
+  vim.uv.new_fs_event = function()
+    local handle = new_fs_event()
+    if not handle then
+      return handle
+    end
+    local spied = {}
+    function spied:start(dir, flags, callback)
+      local rc = handle:start(dir, flags, function(err, filename, events)
+        callback(err, filename, events)
+        if filename then
+          seen[dir][filename] = (seen[dir][filename] or 0) + 1
+        end
+      end)
+      if rc == 0 then
+        seen[dir] = {}
+      end
+      return rc
+    end
+    function spied:close()
+      handle:close()
+    end
+    return spied
+  end
+  vim.uv.new_timer = function()
+    local timer = new_timer()
+    table.insert(timers, timer)
+    return timer
+  end
+end
+
+---Run what the watcher has pending: wait until each debounce timer has fired, then flush the callbacks they scheduled
+---(the `checktime`), which run before the flush's own.
+local function settle()
+  expect.equality(
+    vim.wait(BOUND_MS, function()
+      return vim.iter(timers):all(function(timer)
+        return timer:is_closing() or not timer:is_active()
+      end)
+    end, 1),
+    true
+  )
+  fake.flush()
+end
+
+describe("watch, on the operating system's file events", function()
+  local file, probe
+
+  before_each(function()
+    seen, timers = {}, {}
+    spy()
+    fake.reset({ claude = { cmd = fake.INSTALLED } })
+    local dir = vim.fn.resolve(vim.fn.tempname())
+    vim.fn.mkdir(dir, "p")
+    file, probe = dir .. "/one.txt", dir .. "/probe.txt"
+    vim.fn.writefile({ "one" }, file)
+  end)
+  after_each(function()
+    registry.reset()
+    watch.setup(false)
+    vim.cmd("silent! %bwipeout!")
+    vim.uv.new_fs_event, vim.uv.new_timer = new_fs_event, new_timer
+  end)
+
+  it("reloads a buffer when the OS reports an edit of its file", function()
+    vim.cmd("silent edit " .. vim.fn.fnameescape(file))
+    registry.attach(fake.session("herdr", "claude"))
+    fake.flush()
+    -- One handle, on the file's directory, named as vim.fs.dirname names it (forward slashes on Windows).
+    local dir = vim.fs.dirname(file)
+    expect.equality(vim.tbl_keys(seen), { dir })
+    local events = seen[dir]
+    -- FSEvents arms a handle on its own thread after start() returns, and drops what is written before. Write another
+    -- file until the watcher's callback has run for it: from then on the handle reports each write.
+    expect.equality(
+      vim.wait(BOUND_MS, function()
+        if events["probe.txt"] then
+          return true
+        end
+        vim.fn.writefile({ "probe" }, probe)
+        return false
+      end, 20),
+      true
+    )
+    -- Run the checktime the watch start and the probe scheduled. The only write to one.txt so far came before the watch
+    -- started; if the OS reports it at all, it reports it no later than the probe it precedes (a handle gets its
+    -- directory's events in order), so from here on an event for one.txt is the edit's.
+    settle()
+    events["one.txt"] = nil
+    vim.fn.writefile({ "edited", "more" }, file)
+    expect.equality(
+      vim.wait(BOUND_MS, function()
+        return events["one.txt"] ~= nil
+      end, 1),
+      true
+    )
+    settle()
+    expect.equality(vim.api.nvim_buf_get_lines(vim.fn.bufnr(file), 0, 1, false), { "edited" })
+  end)
+end)
