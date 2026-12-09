@@ -627,16 +627,18 @@ until [ -n "$(tm list-clients -F '#{client_pid}')" ]; do
   [ "$n" -le 20 ] || die "no client attached within 5 s"
   sleep 0.25
 done
-CLIENT_PID=$(tm list-clients -F '#{client_pid}')
+# Probed into a plain variable: CLIENT_PID, which cleanup kills, is set only once the ancestry check below passes.
+attached=$(tm list-clients -F '#{client_pid}')
 # The client descends from script(1): its child on macOS, a grandchild through the shell of `script -c` on Linux.
-chain=$CLIENT_PID
-pid=$CLIENT_PID
+chain=$attached
+pid=$attached
 while [ -n "$pid" ] && [ "$pid" != 1 ] && [ "$pid" != "$SCRIPT_PID" ]; do
   pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
   chain="$chain<$pid"
 done
-echo "client: pid=$CLIENT_PID ancestry=$chain script=$SCRIPT_PID $(tm list-clients -F '#{client_tty} #{client_session}')"
+echo "client: pid=$attached ancestry=$chain script=$SCRIPT_PID $(tm list-clients -F '#{client_tty} #{client_session}')"
 [ "$pid" = "$SCRIPT_PID" ] || die "the attached client is not the one this script started"
+CLIENT_PID=$attached
 
 : >"$R/out/client.txt"
 CMD="SKU_REPO=$REPO SKU_OUT=$R/out/client.txt SKU_PHASE=client SKU_SOCK=$SOCK SKU_CWD=$R/work SKU_CLAUDE_PANE=$PANE_A SKU_CODEX_PANE=$PANE_B SKU_SHELL_PANE=$PANE_C SKU_QWEN_PANE=$PANE_Q /usr/bin/perl -e 'alarm 90; exec @ARGV' -- $NVIM --headless -u NONE -i NONE -l $R/drive.lua"
