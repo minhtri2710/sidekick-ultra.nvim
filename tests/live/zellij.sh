@@ -28,6 +28,11 @@
 # line; the driver checks that discovery finds each stub as its tool, and that the inside phase can start gemini.
 # After the phases, one split-right in the "gone" tab is repeated (at most 6 times) until a split prints no id, to record
 # what a no-room `new-pane` does. It is an observation, never a gate.
+# Then the exited session: a second session skulive-x (one stub claude pane, its own config dir with
+# session_serialization on) is killed so that it stays resurrectable ("EXITED - attach to resurrect" in list-sessions).
+# The run records exit code, stdout and stderr of list-sessions (with and without -s) and of list-panes on it, first
+# beside the running session skulive, then alone once skulive is killed too, and the driver checks after each that
+# discovery lists nothing of skulive-x without an error and that a record of its pane is not running.
 #
 # The layout reaches the session by one of three forms; no probe ran any of them, so each is checked right after use
 # against list-panes (names, tabs, sizes) and the next one is tried when the check fails:
@@ -50,7 +55,8 @@ set -eu
 }
 
 R=/tmp/sku-live-zellij
-SESSIONS="skulive skulive-b skulive-c"
+SESSIONS="skulive skulive-b skulive-c skulive-x"
+SX=skulive-x
 S=skulive
 here=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$here/../.." && pwd -P)
@@ -113,6 +119,8 @@ cleanup() {
     for name in $SESSIONS; do
       Z kill-session "$name" >/dev/null 2>&1 || true
     done
+    # The exited session skulive-x only, which kill-session leaves resurrectable. Never delete-all-sessions.
+    Z delete-session --force "$SX" >/dev/null 2>&1 || true
     sleep 1
     say rm -rf /tmp/sku-live-zellij
     rm -rf /tmp/sku-live-zellij
@@ -522,6 +530,35 @@ local function run()
     local started, start_err = registry.start(tools.get("claude"))
     check("start outside the mux is refused", started == nil and start_err and start_err.id == "not_in_mux", start_err)
     check("refused start created no pane", #terminals(session_name) == before)
+  elseif phase == "exited" or phase == "exited-alone" then
+    -- skulive-x has exited and stays resurrectable: list-sessions -s names it, but it has no server. In "exited" skulive
+    -- still runs; in "exited-alone" no session runs at all.
+    local exited = os.getenv("SKU_EXITED")
+    local list, list_err = backend.list(tools.all())
+    check("list gives no error with an exited session", list ~= nil and list_err == nil, list_err)
+    list = list or {}
+    local of_exited = vim.tbl_filter(function(s)
+      return s.zellij_session == exited
+    end, list)
+    check("list gives no session of the exited session", #of_exited == 0, of_exited)
+    if phase == "exited" then
+      local claude_id = ("zellij:%s:terminal_%s"):format(os.getenv("SKU_SESSION"), os.getenv("SKU_CLAUDE_PANE"))
+      check("list still finds the claude pane of the running session", find(list, claude_id) ~= nil, list)
+    else
+      check("list is empty with no session running", #list == 0, list)
+    end
+    local record = {
+      id = ("zellij:%s:terminal_0"):format(exited),
+      backend = "zellij",
+      tool = "claude",
+      cwd = os.getenv("SKU_CWD"),
+      proc_name = "claude",
+      zellij_session = exited,
+      pane = "terminal_0",
+    }
+    check("a pane of the exited session is not running", registry.is_running(record) == false, record)
+    local sent, send_err = backend.send(record, "nope-exited", tools.get("claude"))
+    check("send to the exited session is refused", sent == nil and send_err and send_err.id == "backend_error", send_err)
   elseif phase == "start" then
     local session_name = assert(os.getenv("ZELLIJ_SESSION_NAME"))
     local nvim_pane = assert(os.getenv("ZELLIJ_PANE_ID"))
@@ -850,7 +887,7 @@ nv() {
   z_env \
     SKU_REPO="$REPO" SKU_OUT="$R/out/$phase.txt" SKU_PHASE="$phase" SKU_CWD="$R/work" SKU_OUTDIR="$R/out" \
     SKU_SESSION="$S" SKU_CLAUDE_PANE="$PANE_A" SKU_CODEX_PANE="$PANE_B" SKU_GONE_PANE="$PANE_G" SKU_SHELL_PANE="$PANE_H" SKU_NVIM_PANE="$PANE_C" \
-    SKU_GEMINI_PANE="$PANE_P" SKU_QWEN_PANE="$PANE_N" \
+    SKU_GEMINI_PANE="$PANE_P" SKU_QWEN_PANE="$PANE_N" SKU_EXITED="$SX" \
     /usr/bin/perl -e 'alarm 90; exec @ARGV' -- "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua" || true
 }
 
@@ -927,12 +964,93 @@ noroom() {
 }
 noroom >"$R/out/noroom.txt" 2>&1 || true
 
+# --- the exited (resurrectable) session -------------------------------------------------------------------------
+# skulive-x gets its own config dir with session_serialization on (skulive's config is left alone: zellij may reload a
+# changed config into a running session). Its one pane is a stub that is named claude and only sleeps. Each zellij call
+# below is recorded in $R/out/exited-calls.txt with exit code, stdout and stderr; no pane command line is recorded.
+mkdir "$R/config-x" "$R/out/x" || die "exited: mkdir"
+printf 'show_startup_tips false\nshow_release_notes false\nsession_serialization true\nserialization_interval 1\n' \
+  >"$R/config-x/config.kdl"
+printf '#!/bin/bash\nexec -a claude /bin/sleep 600\n' >"$R/bin/exited-claude"
+chmod 755 "$R/bin/exited-claude"
+cat >"$R/exited.kdl" <<EOF
+layout {
+    default_tab_template {
+        children
+    }
+    tab name="x" {
+        pane name="sku-x" command="$R/bin/exited-claude" cwd="$R/work"
+    }
+}
+EOF
+xrec() { # <label> <zellij args...>: one call, recorded
+  label=$1
+  shift
+  set +e
+  z_env "$ZBIN" --config-dir "$R/config-x" --data-dir "$R/data" "$@" >"$R/out/x/out" 2>"$R/out/x/err" </dev/null
+  rc=$?
+  set -e
+  {
+    echo "--- $label: zellij $*"
+    echo "exit: $rc"
+    echo "stdout:"
+    sed 's/^/  | /' "$R/out/x/out"
+    echo "stderr:"
+    sed 's/^/  | /' "$R/out/x/err"
+  } >>"$R/out/exited-calls.txt"
+}
+exited_session() {
+  set +e
+  say zellij --layout "$R/exited.kdl" attach --create-background "$SX"
+  z_env /usr/bin/perl -e 'alarm 20; exec @ARGV' -- "$ZBIN" --config-dir "$R/config-x" --data-dir "$R/data" \
+    --layout "$R/exited.kdl" attach --create-background "$SX" </dev/null
+  rc=$?
+  set -e
+  [ "$rc" = 0 ] || {
+    echo "FAIL exited: creating $SX exit=$rc"
+    return 0
+  }
+  # The pane must show as claude while it runs, or the session's exit would prove nothing about discovery.
+  sleep 2
+  set +e
+  z_env "$ZBIN" --config-dir "$R/config-x" --data-dir "$R/data" --session "$SX" action list-panes --all --json --command \
+    --state >"$R/out/snap.json" 2>/dev/null
+  set -e
+  echo "observed argv0 of the $SX pane while running: [$(jf "exited: argv0" argv0 0 || echo unreadable)]"
+  # serialization_interval is 1 s; give it a few before the kill.
+  sleep 3
+  xrec "kill-session (running $SX)" kill-session "$SX"
+  sleep 2
+  xrec "beside skulive: list-sessions -n" list-sessions -n
+  xrec "beside skulive: list-sessions -n -s" list-sessions -n -s
+  xrec "beside skulive: list-panes on $SX" --session "$SX" action list-panes --all --json --command --state
+  if ! grep -q "^  | $SX .*(EXITED - attach to resurrect)" "$R/out/exited-calls.txt"; then
+    echo "FAIL exited: $SX is not listed as EXITED after kill-session; nothing below is about an exited session"
+    return 0
+  fi
+  echo "PASS $SX is listed as EXITED"
+  nv exited
+  Z kill-session "$S" >/dev/null 2>&1 || {
+    echo "FAIL exited: kill-session $S"
+    return 0
+  }
+  sleep 2
+  xrec "alone: list-sessions -n" list-sessions -n
+  xrec "alone: list-sessions -n -s" list-sessions -n -s
+  xrec "alone: list-panes on $SX" --session "$SX" action list-panes --all --json --command --state
+  nv exited-alone
+  xrec "after discovery: list-sessions -n (still EXITED, not resurrected)" list-sessions -n
+  return 0
+}
+: >"$R/out/exited-calls.txt"
+exited_session >"$R/out/exited-run.txt" 2>&1 || true
+
 # --- report ----------------------------------------------------------------------------------------------------
 fail=0
 echo "== layout form that held: $LAYOUT_FORM"
 echo "== list-sessions with no session (observed before the session was created)"
 cat "$R/out/nosession.txt"
-for phase in basic start; do
+for phase in basic start exited exited-alone; do
   echo "== $phase"
   cat "$R/out/$phase.txt" 2>/dev/null || {
     echo "FAIL no output for phase $phase"
@@ -943,6 +1061,10 @@ for phase in basic start; do
 done
 echo "== no-room new-pane (observation)"
 cat "$R/out/noroom.txt"
+echo "== exited session $SX"
+cat "$R/out/exited-run.txt"
+cat "$R/out/exited-calls.txt"
+if grep -q '^FAIL' "$R/out/exited-run.txt"; then fail=1; fi
 if [ "$fail" = 0 ]; then
   echo "LIVE zellij: all checks passed"
 else
