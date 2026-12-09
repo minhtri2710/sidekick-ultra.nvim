@@ -5,6 +5,10 @@ local M = {}
 
 M.DEFAULT_TIMEOUT_MS = 5000
 
+---Time between two polls of a backend's `start` wait for its tool (tmux, rex, zellij): one value, so no backend reads
+---its pane in a tighter loop than another.
+M.START_STEP_MS = 50
+
 ---How long a timed-out child has after SIGTERM before it gets SIGKILL. On Windows SIGTERM already terminates it.
 M.KILL_GRACE_MS = 1000
 
