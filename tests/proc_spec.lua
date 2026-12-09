@@ -27,7 +27,7 @@ local function cmds(seen)
 end
 
 describe("proc", function()
-  local orig_run, ps_calls, ps_route, windows, proc_fd
+  local orig_run, ps_calls, ps_route, windows
 
   ---@param route table|string the answer of `ps`: a result table, or its stdout
   local function ps(route)
@@ -37,17 +37,16 @@ describe("proc", function()
   before_each(function()
     -- The ps rows read a stubbed ps on every platform; a row sets exec.WINDOWS to take Windows's path.
     windows, exec.WINDOWS = exec.WINDOWS, false
-    proc_fd = proc.PROC_FD
     orig_run, ps_calls, ps_route = exec.run, {}, nil
     exec.run = function(argv, opts)
-      expect.equality(argv[1] == "ps" or argv[1] == "/usr/sbin/lsof", true)
+      expect.equality(argv[1], "ps")
       table.insert(ps_calls, { argv = argv, opts = opts })
       return type(ps_route) == "string" and { code = 0, stdout = ps_route, stderr = "" } or ps_route
     end
   end)
 
   after_each(function()
-    exec.run, exec.WINDOWS, proc.PROC_FD = orig_run, windows, proc_fd
+    exec.run, exec.WINDOWS = orig_run, windows
   end)
 
   describe("name", function()
@@ -271,19 +270,19 @@ describe("proc", function()
   end)
 
   describe("terminal", function()
-    it("reads its group, its terminal's foreground group and the terminal from one ps call", function()
-      ps("58101 58101 ttys005 \n")
-      expect.equality({ proc.terminal(7) }, { { pgid = 58101, tpgid = 58101, tty = "ttys005" } })
+    it("reads its terminal's foreground group and the terminal from one ps call", function()
+      ps("58101 ttys005 \n")
+      expect.equality({ proc.terminal(7) }, { { tpgid = 58101, tty = "ttys005" } })
       expect.equality(#ps_calls, 1)
-      expect.equality(ps_calls[1].argv, { "ps", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-p", "7" })
+      expect.equality(ps_calls[1].argv, { "ps", "-o", "tpgid=", "-o", "tty=", "-p", "7" })
       -- The shapes seen live: procps right-aligns the numbers; with no terminal the tpgid is -1 and the tty "?" on
       -- Linux, 0 and "??" on macOS.
-      ps("   2530    2534 pts/4\n")
-      expect.equality({ proc.terminal(7) }, { { pgid = 2530, tpgid = 2534, tty = "pts/4" } })
-      ps("      1      -1 ?\n")
-      expect.equality({ proc.terminal(7) }, { { pgid = 1, tpgid = -1, tty = "?" } })
-      ps("    1    0 ??      \n")
-      expect.equality({ proc.terminal(7) }, { { pgid = 1, tpgid = 0, tty = "??" } })
+      ps("   2534 pts/4\n")
+      expect.equality({ proc.terminal(7) }, { { tpgid = 2534, tty = "pts/4" } })
+      ps("     -1 ?\n")
+      expect.equality({ proc.terminal(7) }, { { tpgid = -1, tty = "?" } })
+      ps("    0 ??      \n")
+      expect.equality({ proc.terminal(7) }, { { tpgid = 0, tty = "??" } })
     end)
 
     it("is nil, without an error, for a process that ended before ps ran", function()
@@ -297,66 +296,12 @@ describe("proc", function()
       expect.equality(term, nil)
       expect.equality({ err.id, err.code, err.msg }, { "backend_error", 3, "ps exited with 3 for pid 7: ps: boom" })
       expect.equality(vim.inspect(err):find(helper.SECRET, 1, true), nil)
-      for _, out in ipairs({ "  \n", "7 7\n", "7 ttys001\n", "7 x ttys001\n", "7 7 ttys001 " .. helper.SECRET .. "\n" }) do
+      for _, out in ipairs({ "  \n", "7\n", "x ttys001\n", "7 ttys001 " .. helper.SECRET .. "\n" }) do
         ps({ code = 0, stdout = out, stderr = "" })
         _, err = proc.terminal(7)
         expect.equality({ err.code, err.msg }, { 0, "ps printed no terminal for pid 7" })
         expect.equality(vim.inspect(err):find(helper.SECRET, 1, true), nil)
       end
-    end)
-  end)
-
-  describe("stdin", function()
-    it("reads fd 0 from one lsof call where there is no /proc (macOS), and is nil for a gone process", function()
-      proc.PROC_FD = false
-      ps("p7\nf0\nn/dev/ttys005\n")
-      expect.equality({ proc.stdin(7) }, { "/dev/ttys005" })
-      expect.equality(ps_calls[1].argv, { "/usr/sbin/lsof", "-w", "-a", "-p", "7", "-d", "0", "-Fn" })
-      -- lsof exits 1 and prints nothing for a pid that is gone or has no fd 0 (seen live on macOS).
-      ps({ code = 1, stdout = "", stderr = "" })
-      expect.equality({ proc.stdin(7) }, {})
-    end)
-
-    it("is a backend_error for any other lsof failure or an answer it cannot read, with no stdout in it", function()
-      proc.PROC_FD = false
-      ps({ code = 2, stdout = "p7\nf0\nn/x/" .. helper.SECRET .. "\n", stderr = "lsof: boom\nsecond\n" })
-      local path, err = proc.stdin(7)
-      expect.equality(
-        { path, err.id, err.code, err.msg },
-        { nil, "backend_error", 2, "lsof exited with 2 for pid 7: lsof: boom" }
-      )
-      expect.equality(vim.inspect(err):find(helper.SECRET, 1, true), nil)
-      ps({ code = 0, stdout = "p7\nf0\n", stderr = "" })
-      path, err = proc.stdin(7)
-      expect.equality({ path, err.msg }, { nil, "lsof printed no file for fd 0 of pid 7" })
-    end)
-
-    it("reads the link /proc/<pid>/fd/0 where there is /proc (Linux), and runs nothing", function()
-      proc.PROC_FD = true
-      local readlink = vim.uv.fs_readlink
-      local answers = {
-        ["/proc/7/fd/0"] = { "/dev/pts/4" },
-        ["/proc/8/fd/0"] = { nil, "ENOENT: no such file or directory: /proc/8/fd/0", "ENOENT" },
-        ["/proc/9/fd/0"] = { nil, "EACCES: permission denied: /proc/9/fd/0", "EACCES" },
-      }
-      vim.uv.fs_readlink = function(path)
-        local a = answers[path]
-        return a[1], a[2], a[3]
-      end
-      local ok, failure = pcall(function()
-        expect.equality({ proc.stdin(7) }, { "/dev/pts/4" })
-        expect.equality({ proc.stdin(8) }, {})
-        local _, err = proc.stdin(9)
-        expect.equality(
-          { err.id, err.msg },
-          { "backend_error", "cannot read fd 0 of pid 9: EACCES: permission denied: /proc/9/fd/0" }
-        )
-      end)
-      vim.uv.fs_readlink = readlink
-      if not ok then
-        error(failure, 0)
-      end
-      expect.equality(#ps_calls, 0)
     end)
   end)
 end)

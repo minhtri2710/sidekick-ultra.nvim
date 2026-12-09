@@ -7,10 +7,9 @@
 ---python interpreter costs one plugin `ps` call, to read the script it runs (see proc); no other argv and no environment
 ---is read.
 ---
----A pane is kept only when a matched process is its foreground program: it belongs to the foreground process group of
----its terminal, that terminal is the pane's (`#{pane_tty}`), and it leads the group or reads the terminal as its stdin
----(see `in_front`); one `ps` call per matched process, and for a member that does not lead one read of its stdin, and
----a match that is not in front is passed over. A tool that is suspended or in the
+---A pane is kept only when a matched process is its foreground program: it leads the foreground process group of its
+---terminal, and that terminal is the pane's (`#{pane_tty}`); one `ps` call per matched process reads the terminal's
+---foreground group and the terminal, and a match that is not in front is passed over. A tool that is suspended or in the
 ---background, or runs inside another program's terminal, is not listed. `send` makes the same check again before it
 ---pastes, since an attached session outlives the tool's time in the foreground. No name is compared (see `in_front`).
 local errors = require("sidekick-ultra.errors")
@@ -109,14 +108,10 @@ local function run(args, opts)
   return exec.check(argv_of(args), opts)
 end
 
----Whether process `pid` is the foreground program of the pane whose terminal is `pane_tty`: it belongs to the
----terminal's foreground process group, that terminal is the pane's, so a tool inside another program's terminal
----(script(1), another Neovim's `:terminal`) is not, and it either leads the group or its stdin is that terminal. A
----member alone is not enough: a shell without job control runs `tool &` in its own foreground group with stdin
----/dev/null while the shell reads the terminal. A launcher that does not exec the tool (npx, a wrapper script, fish or
----dash running a bare `-c` word) leads the group and waits while the tool, a member, reads the terminal (all seen
----live). Only the pane's terminal by its own name counts: a job typed `tool </dev/tty &` shows /dev/tty and is refused
----too. The stdin of a member is read only when it does not lead: a readlink on Linux, an `lsof` on macOS.
+---Whether process `pid` is the foreground program of the pane whose terminal is `pane_tty`: it leads the terminal's
+---foreground process group (its pid is the group's id), and that terminal is the pane's, so a tool inside another
+---program's terminal (script(1), another Neovim's `:terminal`) is not. Leading, not only belonging: a shell without job
+---control runs `tool &` in its own foreground group while the shell reads the terminal (seen live).
 ---No name is compared: tmux names a pane's program after argv[0] of the group leader on Linux (cut at the first space)
 ---and after the kernel's 15-byte name on macOS, while ps's short name is 15 bytes on Linux and 16 on macOS, so the names
 ---differ for a long program name, `exec -a` or a process title (seen live).
@@ -129,18 +124,7 @@ local function in_front(pid, pane_tty)
   if not term then
     return nil, err
   end
-  if term.pgid ~= term.tpgid or "/dev/" .. term.tty ~= pane_tty then
-    return false
-  end
-  if pid == term.tpgid then
-    return true
-  end
-  local stdin, stdin_err = proc.stdin(pid)
-  if stdin_err then
-    return nil, stdin_err
-  end
-  -- A member whose stdin is gone with it is passed over like any other gone process.
-  return stdin == pane_tty
+  return term.tpgid == pid and "/dev/" .. term.tty == pane_tty
 end
 
 ---The shallowest process of `root`'s tree (breadth-first) that runs a configured tool and that `accept`, when given,
@@ -257,9 +241,8 @@ function M.list(configured)
 end
 
 ---The single-element command tmux runs through its default shell's `-c`: the word, quoted, after `exec`. dash and fish
----fork a bare word and wait, so the shell would lead the pane's foreground group and every check of the tool would need
----a read of its stdin (see `in_front`); with `exec` sh, bash, zsh, dash and fish all replace themselves with it (seen
----live on macOS and Linux), so the tool leads its group.
+---fork a bare word and wait, so the shell would lead the pane's foreground group and `in_front` would refuse the tool;
+---with `exec` sh, bash, zsh, dash and fish all replace themselves with it (seen live on macOS and Linux).
 ---@param word string
 ---@return string
 local function exec_word(word)
