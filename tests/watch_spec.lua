@@ -180,6 +180,22 @@ describe("watch", function()
     expect.equality(reloads(file_a, "earlier"), true)
   end)
 
+  it("reloads a change made to a file before its directory was watched", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    vim.cmd("split")
+    open(file_b)
+    -- The watcher starts on b only after its resync debounce: this change reaches no handle.
+    expect.equality(edit(file_b, "before"), 0)
+    expect.equality(
+      vim.wait(3000, function()
+        return first_line(file_b) == "before"
+      end, 1),
+      true
+    )
+  end)
+
   it("watches one directory per file buffer, and closes a handle when no buffer needs its directory", function()
     local base = fs_event_handles()
     open(file_a)
