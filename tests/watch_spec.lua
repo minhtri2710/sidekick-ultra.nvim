@@ -88,6 +88,28 @@ local function armed()
   end)
 end
 
+---The watcher's timers that are not closed.
+---@return integer
+local function live_timers()
+  return #vim.tbl_filter(function(timer)
+    return not timer:is_closing()
+  end, timers)
+end
+
+---Wait until the watcher has nothing left to do: no timer armed, and the work a fired timer scheduled has run (which
+---can arm another timer, so check again). The bound only turns a hang into a failure.
+local function settle()
+  repeat
+    expect.equality(
+      vim.wait(3000, function()
+        return not armed()
+      end, 1),
+      true
+    )
+    flush()
+  until not armed()
+end
+
 ---Edit the file under its buffer, as the agent does, and deliver the change to every open handle on its directory, as
 ---the OS would.
 ---@param path string
@@ -126,13 +148,7 @@ end
 local function expect_no_reload(path, delivered)
   local before = first_line(path)
   expect.equality(edit(path, "unseen"), delivered)
-  expect.equality(
-    vim.wait(3000, function()
-      return not armed()
-    end, 1),
-    true
-  )
-  flush()
+  settle()
   expect.equality(first_line(path), before)
 end
 
@@ -341,6 +357,44 @@ describe("watch", function()
     )
     expect.equality(counts.closes, 1)
     expect_no_reload(file_a, 1)
+  end)
+
+  it("starts no handle and reloads nothing for a buffer opened while no session is attached", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    registry.detach("herdr:claude1")
+    flush()
+    local before = vim.deepcopy(counts)
+    -- Changed with no event: only a checktime would show it.
+    vim.fn.writefile({ "changed", "more" }, file_a)
+    vim.cmd("split")
+    open(file_b)
+    settle()
+    expect.equality(counts, before)
+    expect.equality(fs_event_handles(), 1)
+    expect.equality(first_line(file_a), "one")
+  end)
+
+  it("keeps the same two timers across attach and detach cycles", function()
+    open(file_a)
+    for i = 1, 3 do
+      registry.attach(fake.session("herdr", "claude", i))
+      flush()
+      registry.detach("herdr:claude" .. i)
+      flush()
+      expect.equality(live_timers(), 2)
+    end
+  end)
+
+  it("leaves no autocommands or timers behind a detach when no handle was started", function()
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    expect.equality(live_timers() > 0, true)
+    registry.detach("herdr:claude1")
+    flush()
+    expect.equality(vim.fn.exists("#sidekick-ultra-watch"), 0)
+    expect.equality(live_timers(), 0)
   end)
 
   it("closes every handle on setup", function()
