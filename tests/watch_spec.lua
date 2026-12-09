@@ -20,7 +20,12 @@ local started = {}
 ---Directories the OS refuses to watch while `hold_fs_events` is in place: directory -> the error `start` returns.
 ---@type table<string, string>
 local refused = {}
-local new_fs_event = vim.uv.new_fs_event
+---How many times a held handle started, and how many closed, since `hold_fs_events`.
+local counts = { starts = 0, closes = 0 }
+---The timers the watcher made while `hold_fs_events` is in place: real ones, kept to ask whether any is armed.
+---@type uv.uv_timer_t[]
+local timers = {}
+local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
 
 ---Stand in for the operating system's file events: each handle is a table, not a libuv handle, and `edit` delivers
 ---the event. The OS has no bound a spec can wait out, in either direction: its delivery (macOS FSEvents takes seconds
@@ -30,6 +35,12 @@ local new_fs_event = vim.uv.new_fs_event
 ---A real one still starts right after close and refuses from the next loop turn on; the held one refuses at once, which
 ---can only fail a watcher that restarts a handle it closed.
 local function hold_fs_events()
+  counts = { starts = 0, closes = 0 }
+  vim.uv.new_timer = function()
+    local timer = new_timer()
+    table.insert(timers, timer)
+    return timer
+  end
   vim.uv.new_fs_event = function()
     local held = {}
     local closed = false
@@ -46,6 +57,7 @@ local function hold_fs_events()
         return nil, "ENOENT: no such file or directory: " .. dir
       end
       started[self] = { dir = dir, callback = callback }
+      counts.starts = counts.starts + 1
       return 0
     end
     function held:close()
@@ -53,6 +65,7 @@ local function hold_fs_events()
         error(("handle %s is already closing"):format(tostring(self)))
       end
       closed = true
+      counts.closes = counts.closes + 1
       started[self] = nil
     end
     return held
@@ -60,9 +73,41 @@ local function hold_fs_events()
 end
 
 local function release_fs_events()
-  vim.uv.new_fs_event = new_fs_event
+  vim.uv.new_fs_event, vim.uv.new_timer = new_fs_event, new_timer
   started = {}
   refused = {}
+  timers = {}
+end
+
+---Whether a timer the watcher made is armed: a debounced `checktime` or resync that has yet to run. A closed timer
+---is not active.
+---@return boolean
+local function armed()
+  return vim.iter(timers):any(function(timer)
+    return not timer:is_closing() and timer:is_active()
+  end)
+end
+
+---The watcher's timers that are not closed.
+---@return integer
+local function live_timers()
+  return #vim.tbl_filter(function(timer)
+    return not timer:is_closing()
+  end, timers)
+end
+
+---Wait until the watcher has nothing left to do: no timer armed, and the work a fired timer scheduled has run (which
+---can arm another timer, so check again). The bound only turns a hang into a failure.
+local function settle()
+  repeat
+    expect.equality(
+      vim.wait(3000, function()
+        return not armed()
+      end, 1),
+      true
+    )
+    flush()
+  until not armed()
 end
 
 ---Edit the file under its buffer, as the agent does, and deliver the change to every open handle on its directory, as
@@ -94,13 +139,16 @@ local function reloads(path, text)
   end, 1)
 end
 
----Edit the file under its buffer and check the buffer keeps its text: no handle watches its directory, so no event
----reaches the watcher, and nothing it had scheduled reloads the buffer.
+---Edit the file under its buffer and check nothing reloads it: `delivered` handles get the event (0 when none watches
+---its directory, 1 when a detached watcher keeps its handle). Then every timer the watcher armed (a resync a reload
+---left behind) runs out and its scheduled work runs; the bound only turns a hang into a failure. The buffer keeps its
+---text.
 ---@param path string
-local function expect_no_reload(path)
+---@param delivered integer
+local function expect_no_reload(path, delivered)
   local before = first_line(path)
-  expect.equality(edit(path, "unseen"), 0)
-  flush()
+  expect.equality(edit(path, "unseen"), delivered)
+  settle()
   expect.equality(first_line(path), before)
 end
 
@@ -138,7 +186,7 @@ describe("watch", function()
 
   it("reloads a buffer when the agent edits its file, from the first attach to the last detach", function()
     open(file_a)
-    expect_no_reload(file_a)
+    expect_no_reload(file_a, 0)
     registry.attach(fake.session("herdr", "claude", 1))
     registry.attach(fake.session("herdr", "claude", 2))
     flush()
@@ -148,7 +196,7 @@ describe("watch", function()
     expect.equality(reloads(file_a, "second"), true)
     registry.detach("herdr:claude2")
     flush()
-    expect_no_reload(file_a)
+    expect_no_reload(file_a, 1)
   end)
 
   it("never reloads when the watch option is false", function()
@@ -156,7 +204,7 @@ describe("watch", function()
     open(file_a)
     registry.attach(fake.session("herdr", "claude"))
     flush()
-    expect_no_reload(file_a)
+    expect_no_reload(file_a, 0)
   end)
 
   it("follows the option it was set up with, not the stored configuration", function()
@@ -164,7 +212,7 @@ describe("watch", function()
     open(file_a)
     registry.attach(fake.session("herdr", "claude"))
     flush()
-    expect_no_reload(file_a)
+    expect_no_reload(file_a, 0)
     watch.setup(true)
     registry.attach(fake.session("herdr", "claude", 2))
     flush()
@@ -222,9 +270,6 @@ describe("watch", function()
       end, 20),
       true
     )
-    registry.detach("herdr:claude1")
-    flush()
-    expect.equality(fs_event_handles(), base)
   end)
 
   it("closes a handle the OS refused to start, and watches the other directories", function()
@@ -238,34 +283,137 @@ describe("watch", function()
     flush()
     expect.equality(fs_event_handles(), base + 1)
     expect.equality(reloads(file_b, "watched"), true)
-    expect_no_reload(file_a)
-    registry.detach("herdr:claude1")
-    flush()
-    expect.equality(fs_event_handles(), base)
+    expect_no_reload(file_a, 0)
   end)
 
-  it("closes its handles on the last detach even when its autocommand group was deleted, and starts again", function()
-    local base = fs_event_handles()
+  it("follows its buffers again on the next attach after its autocommand group was deleted", function()
     open(file_a)
     registry.attach(fake.session("herdr", "claude"))
     flush()
-    expect.equality(fs_event_handles(), base + 1)
     vim.api.nvim_del_augroup_by_name("sidekick-ultra-watch")
     registry.detach("herdr:claude1")
-    -- The flush delivers the detach event. Deleting the group a second time raises out of the detach autocommand; run
-    -- through `:lua`, that is an exception for pcall to take, so the error does not reach the log. The test does not
-    -- ask whether it raised, only what stop() left behind.
-    pcall(vim.fn.execute, "lua require('tests.helpers.fake').flush()")
-    expect.equality(fs_event_handles(), base)
+    flush()
     registry.attach(fake.session("herdr", "claude", 2))
     flush()
-    expect.equality(fs_event_handles(), base + 1)
-    expect.equality(reloads(file_a, "again"), true)
+    vim.cmd("split")
+    open(file_b)
+    expect.equality(
+      vim.wait(3000, function()
+        return fs_event_handles() == 2
+      end, 1),
+      true
+    )
+    expect.equality(reloads(file_b, "followed"), true)
   end)
 
-  -- A real handle can still run its callback for a change made just before it was closed: seen on macOS in 10 of 20
-  -- runs on 0.12.7 and 20 of 20 on 0.11.2. The event arrives after stop(), and must change nothing.
-  it("ignores an event the OS delivers to a handle after the last detach closed it", function()
+  it("closes no handle on detach, and reuses it on the next attach", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    local handles = vim.tbl_keys(started)
+    expect.equality(#handles, 1)
+    local before = vim.deepcopy(counts)
+    registry.detach("herdr:claude1")
+    flush()
+    expect.equality(counts.closes, before.closes)
+    registry.attach(fake.session("herdr", "claude", 2))
+    flush()
+    expect.equality(counts, before)
+    expect.equality(vim.tbl_keys(started), handles)
+    expect.equality(reloads(file_a, "reused"), true)
+  end)
+
+  it("reloads on the next attach a change made while no session was attached", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    registry.detach("herdr:claude1")
+    flush()
+    expect_no_reload(file_a, 1)
+    registry.attach(fake.session("herdr", "claude", 2))
+    expect.equality(
+      vim.wait(3000, function()
+        return first_line(file_a) == "unseen"
+      end, 1),
+      true
+    )
+  end)
+
+  it("closes the handle of a directory whose last buffer goes while no session is attached", function()
+    open(file_a)
+    vim.cmd("split")
+    open(file_b)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    expect.equality(fs_event_handles(), 2)
+    registry.detach("herdr:claude1")
+    flush()
+    vim.cmd("silent bwipeout! " .. vim.fn.bufnr(file_b))
+    expect.equality(
+      vim.wait(3000, function()
+        return fs_event_handles() == 1
+      end, 1),
+      true
+    )
+    expect.equality(counts.closes, 1)
+    expect_no_reload(file_a, 1)
+  end)
+
+  it("starts no handle and reloads nothing for a buffer opened while no session is attached", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    registry.detach("herdr:claude1")
+    flush()
+    local before = vim.deepcopy(counts)
+    -- Changed with no event: only a checktime would show it.
+    vim.fn.writefile({ "changed", "more" }, file_a)
+    vim.cmd("split")
+    open(file_b)
+    settle()
+    expect.equality(counts, before)
+    expect.equality(fs_event_handles(), 1)
+    expect.equality(first_line(file_a), "one")
+  end)
+
+  it("keeps the same two timers across attach and detach cycles", function()
+    open(file_a)
+    for i = 1, 3 do
+      registry.attach(fake.session("herdr", "claude", i))
+      flush()
+      registry.detach("herdr:claude" .. i)
+      flush()
+      expect.equality(live_timers(), 2)
+    end
+  end)
+
+  it("leaves no autocommands or timers behind a detach when no handle was started", function()
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    expect.equality(live_timers() > 0, true)
+    registry.detach("herdr:claude1")
+    flush()
+    expect.equality(vim.fn.exists("#sidekick-ultra-watch"), 0)
+    expect.equality(live_timers(), 0)
+  end)
+
+  it("closes every handle on setup", function()
+    open(file_a)
+    vim.cmd("split")
+    open(file_b)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    registry.detach("herdr:claude1")
+    flush()
+    expect.equality(fs_event_handles(), 2)
+    watch.setup(true)
+    expect.equality(fs_event_handles(), 0)
+    expect.equality(armed(), false)
+  end)
+
+  -- A real handle can still run its callback after close: seen on macOS in 10 of 20 runs on 0.12.7 and 20 of 20 on
+  -- 0.11.2. setup() closes every handle; an event that arrives after it must change nothing.
+  it("ignores an event the OS delivers to a handle after setup closed it", function()
     open(file_a)
     registry.attach(fake.session("herdr", "claude"))
     flush()
@@ -273,15 +421,15 @@ describe("watch", function()
       return watcher.callback
     end, vim.tbl_values(started))
     expect.equality(#late, 1)
-    registry.detach("herdr:claude1")
-    flush()
+    watch.setup(true)
     vim.fn.writefile({ "late", "more" }, file_a)
     late[1](nil, vim.fs.basename(file_a), { change = true })
     flush()
+    expect.equality(armed(), false)
     expect.equality(first_line(file_a), "one")
   end)
 
-  it("leaves no buffer autocommands behind after the last detach", function()
+  it("leaves no buffer autocommands or timers behind once no handle is left", function()
     local function buffer_autocmds()
       return #vim.api.nvim_get_autocmds({ event = { "BufAdd", "BufDelete", "BufWipeout", "BufReadPost" } })
     end
@@ -292,6 +440,19 @@ describe("watch", function()
     expect.equality(buffer_autocmds() > before, true)
     registry.detach("herdr:claude1")
     flush()
+    vim.cmd("silent bwipeout! " .. vim.fn.bufnr(file_a))
+    expect.equality(
+      vim.wait(3000, function()
+        return fs_event_handles() == 0
+      end, 1),
+      true
+    )
     expect.equality(buffer_autocmds(), before)
+    expect.equality(
+      vim.iter(timers):all(function(timer)
+        return timer:is_closing()
+      end),
+      true
+    )
   end)
 end)
