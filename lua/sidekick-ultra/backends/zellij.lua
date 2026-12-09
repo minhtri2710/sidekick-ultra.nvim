@@ -103,10 +103,17 @@ local function panes_of(session)
   return ret
 end
 
+---Whether a failed call says the session has no server: exit 1 with "Session 'S' not found" while other sessions run, or
+---"There is no active session!" when none does. An exited (resurrectable) session that list-sessions still names
+---answers the same way (zellij 0.46.1, tests/live/zellij.sh).
 ---@param err sidekick_ultra.Error
 ---@return boolean
 local function session_gone(err)
-  return err.code == 1 and err.stderr:find("Session '", 1, true) ~= nil and err.stderr:find("not found", 1, true) ~= nil
+  if err.code ~= 1 then
+    return false
+  end
+  return err.stderr:find("There is no active session!", 1, true) ~= nil
+    or (err.stderr:find("Session '", 1, true) ~= nil and err.stderr:find("not found", 1, true) ~= nil)
 end
 
 ---Session record for a pane. `program` is informational: `is_running` asks the tool's `is_proc`.
@@ -173,7 +180,7 @@ function M.list(configured)
     local panes, panes_err = panes_of(session)
     if not panes then
       ---@cast panes_err -nil
-      -- A session that vanished since list-sessions (or that can only be resurrected) has no panes to list.
+      -- A session that vanished since list-sessions, or an exited one it still names, has no panes to list.
       if not session_gone(panes_err) then
         return nil, panes_err
       end
