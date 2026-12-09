@@ -40,7 +40,10 @@ if [ ! -x "$bin" ]; then
     echo "$sum  $tmp/nvim.$ext" | sha256sum -c >&2
   fi
   if [ "$ext" = zip ]; then
-    unzip -q "$tmp/nvim.$ext" -d "$tmp"
+    # Git Bash need not ship unzip (the windows-latest image 20261207.335 has none); Windows PowerShell is part of
+    # Windows, and Expand-Archive fails the step on a bad archive.
+    SKU_ZIP=$(cygpath -w "$tmp/nvim.$ext") SKU_DEST=$(cygpath -w "$tmp") powershell.exe -NoProfile -NonInteractive \
+      -Command '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:SKU_ZIP -DestinationPath $env:SKU_DEST'
   else
     tar -xzf "$tmp/nvim.$ext" -C "$tmp"
   fi
