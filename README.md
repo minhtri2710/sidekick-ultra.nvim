@@ -27,7 +27,8 @@ or call `require("sidekick-ultra").setup({})` yourself. `setup()` validates the 
 
 ```lua
 {
-  -- Reload files the agent edits while a session is attached.
+  -- Reload files the agent edits: react to changes while a session is attached.
+  -- The open files' directories stay watched after a detach, until their buffers close.
   watch = true,
   -- Default keymaps under `prefix` (see Keymaps); `false` defines none.
   keys = { prefix = "<leader>a" },
@@ -178,7 +179,7 @@ require("sidekick-ultra.status").cli()
 -- { { id = "herdr:w1-1", tool = "claude", cwd = "...", backend = "herdr", state = "idle" }, ... }
 ```
 
-One entry per attached session, with `state` set when the backend reports one. The list is cached: attach and detach events refresh it, and when it is older than 5 s a refresh first checks that each attached session still runs (a pid check through `nvim_get_proc` for herdr, rex and tmux (on Linux, a read of `/proc/<pid>/cmdline`), which on macOS runs Neovim's own `ps` fallback and calls no multiplexer; one `list-panes` call per attached zellij session). When a check fails, one discovery refreshes the attached sessions before the failing ones are detached: a pane that just started may hold a launcher that has become the tool (zellij and rex are the exceptions: their start waits until the pane or block shows the tool, so their record is never a shell, though on rex a node-run tool or a wrapper named like the tool can match before the final stage). A session is also detached when a backend that listed no longer lists it. Choosing a target for an action runs the same check. Events `User SidekickUltraAttach` and `User SidekickUltraDetach` carry `data = { id = ... }`.
+One entry per attached session, with `state` set when the backend reports one. The list is cached: attach and detach events refresh it, and when it is older than 5 s a refresh first checks that each attached session still runs (a pid check through `nvim_get_proc` for herdr, rex and tmux (on Linux, a read of `/proc/<pid>/cmdline`), which on macOS runs Neovim's own `ps` fallback and calls no multiplexer; one `list-panes` call per attached zellij session). When a check fails, one discovery refreshes the attached sessions before the failing ones are detached: a pane that just started may hold a launcher that has become the tool (zellij, rex and tmux are the exceptions: their start waits until the pane or block shows the tool, so their record is never a shell, though on rex and tmux a node-run tool or a wrapper named like the tool can match before the final stage). A session is also detached when a backend that listed no longer lists it. Choosing a target for an action runs the same check. Events `User SidekickUltraAttach` and `User SidekickUltraDetach` carry `data = { id = ... }`.
 
 ## Safety
 
@@ -195,7 +196,7 @@ One entry per attached session, with `state` set when the backend reports one. T
 ## Development
 
 ```sh
-make check        # stylua --check, selene, and the test suite
+make check        # stylua --check, selene, shellcheck on the shell scripts, and the test suite
 make typecheck    # lua-language-server on lua/, against the runtime of nvim on PATH (CI: 0.12.6)
 make test-floor   # the suite under the floor Neovim, fetched into .tests/ (or NVIM_FLOOR=/path/to/nvim)
 ```

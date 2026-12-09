@@ -424,8 +424,8 @@ describe("rex backend", function()
       end, list)
     end
 
-    -- rex reports the script an interpreter runs as `script` (none for `-m`, and taken to be none for `-e`/`-c` code,
-    -- which was not seen live); when it reports one, no ps runs.
+    -- rex reports the script an interpreter runs as `script` (none for `-m` or for `-e`/`-c` code, seen live); when it
+    -- reports one, no ps runs.
     it("finds a node tool by the script rex reports, without ps, and records the interpreter's process", function()
       rec = record(node_routes({ name = "node", argv0 = "node", script = "/x/bin/pi" }))
       local pid, name = fake.self_proc()
@@ -449,9 +449,12 @@ describe("rex backend", function()
       expect.equality(listed({ name = "22.1.0", argv0 = "/usr/local/bin/node", script = "/x/bin/pi.js" }), { "pi" })
     end)
 
-    -- UNVERIFIED.txt: a python script file reported as `script` is pinned here only.
+    -- Live on rex 0.1.0-preview.27 (macOS): a `#!/usr/bin/python3` script file reports name "Python", argv0 the
+    -- framework binary and the script path.
     it("finds a python tool by the script rex reports, without ps", function()
-      expect.equality(listed({ name = "Python", argv0 = "python3", script = "/x/bin/aider" }), { "aider" })
+      local py = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/"
+        .. "Python.app/Contents/MacOS/Python"
+      expect.equality(listed({ name = "Python", argv0 = py, script = "/x/bin/aider" }), { "aider" })
     end)
 
     it("keeps a block whose script is no tool, or that runs code, out of the list", function()
@@ -551,10 +554,10 @@ describe("rex backend", function()
   end)
 
   describe("start", function()
-    local claude, opts, new_process, inspect_key, split_head, split_key, orig_hrtime, orig_wait, orig_name, clock
+    local claude, opts, new_process, inspect_key, split_head, split_key, orig_hrtime, orig_wait, orig_name, clock, sleeps
     before_each(function()
       -- `start` polls on a clock that moves only through `vim.wait`: the specs take no real wait.
-      orig_hrtime, orig_wait, orig_name, clock = vim.uv.hrtime, vim.wait, proc.name, 0
+      orig_hrtime, orig_wait, orig_name, clock, sleeps = vim.uv.hrtime, vim.wait, proc.name, 0, {}
       vim.uv.hrtime = function()
         return clock * 1e6
       end
@@ -563,6 +566,7 @@ describe("rex backend", function()
         if cond then
           return orig_wait(ms, cond, ...)
         end
+        table.insert(sleeps, ms)
         clock = clock + ms
         return true
       end
@@ -687,6 +691,7 @@ describe("rex backend", function()
         "block block:new1: its foreground never showed as claude (last seen: zsh); block block:new1 was left open",
       })
       expect.equality(clock, exec.DEFAULT_TIMEOUT_MS)
+      expect.equality(sleeps, helper.start_sleeps(nil, exec.DEFAULT_TIMEOUT_MS))
       -- The split and the polls only: nothing closed the block.
       expect.equality(rec.subs[#rec.subs][1], "block")
     end)

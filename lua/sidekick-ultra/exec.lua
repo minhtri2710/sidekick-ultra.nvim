@@ -5,6 +5,24 @@ local M = {}
 
 M.DEFAULT_TIMEOUT_MS = 5000
 
+---The longest sleep between two polls of a backend's `start` wait for its tool (tmux, rex, zellij); see `start_step`.
+M.START_STEP_MS = 50
+
+---How long a backend's `start` sleeps before its `n`-th poll after the first: 1 ms, doubling up to START_STEP_MS, then
+---START_STEP_MS each, and not past the wait's deadline, `left` ms away, beyond rounding up to a whole ms; never under
+---1 ms. vim.wait truncates its timeout to whole ms, so a sleep under 1 ms would return at once and the last polls
+---before the deadline would read the pane back to back; and it raises on a negative timeout, which `left` is when the
+---clock passed the deadline between the caller's check and this call (a GC pause, a descheduled process). An exec
+---chain usually ends within a few ms of the split (seen live on Linux: under 4 ms), so the first polls come soon; from
+---the seventh on, a start that never finds its tool reads its pane at most every START_STEP_MS. One schedule for every
+---backend, so none reads its pane in a tighter loop than another.
+---@param n integer
+---@param left number
+---@return integer ms
+function M.start_step(n, left)
+  return math.max(1, math.ceil(math.min(2 ^ (n - 1), M.START_STEP_MS, left)))
+end
+
 ---How long a timed-out child has after SIGTERM before it gets SIGKILL. On Windows SIGTERM already terminates it.
 M.KILL_GRACE_MS = 1000
 
