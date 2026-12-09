@@ -803,8 +803,8 @@ describe("zellij backend", function()
       bound_error_names_everything(err)
       polled_in_order()
       expect.equality(not_whole_ms(), {})
-      -- Every sleep is a whole ms: on this clock, which moves only by the sleeps asked for, the wait ends less than 1 ms
-      -- after its deadline.
+      -- Every sleep is a whole ms: on this clock, which moves only by the sleeps asked for, the wait ends less than
+      -- 1 ms after its deadline.
       expect.equality(clock >= WAIT_MS and clock < WAIT_MS + 1, true)
     end)
 
