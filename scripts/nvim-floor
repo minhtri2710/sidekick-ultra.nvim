@@ -29,6 +29,21 @@ esac
 dir=$root/.tests/nvim-$version
 bin=$dir/$asset/bin/nvim$exe
 if [ ! -x "$bin" ]; then
+  # Every command the fetch runs, checked before it starts, so a runner image without one names it at once.
+  if [ "$ext" = zip ]; then
+    need="curl perl cygpath powershell.exe"
+  else
+    need="curl perl tar"
+  fi
+  command -v shasum >/dev/null 2>&1 || need="$need sha256sum"
+  missing=
+  for c in $need; do
+    command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+  done
+  if [ -n "$missing" ]; then
+    echo "scripts/nvim-floor needs these commands to fetch Neovim $version, and they are not on PATH:$missing" >&2
+    exit 1
+  fi
   mkdir -p "$dir"
   tmp=$(mktemp -d "$dir/fetch-XXXXXX")
   trap 'rm -rf "$tmp"' EXIT INT TERM
