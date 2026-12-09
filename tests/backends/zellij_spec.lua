@@ -74,6 +74,9 @@ local LIST_SESSIONS = "list-sessions -n -s"
 local PANES_A = "--session skuA action list-panes --all --json --command --state"
 local PANES_B = "--session skuB action list-panes --all --json --command --state"
 local NOT_FOUND = { code = 1, stdout = "", stderr = "Session 'skuA' not found\n" }
+-- What list-panes answers for a session with no server when no other session runs either: an exited (resurrectable)
+-- session that list-sessions -s still names, or the last one gone since (zellij 0.46.1, tests/live/zellij.sh).
+local NO_SERVER = { code = 1, stdout = "", stderr = "There is no active session!\n" }
 
 ---@param session string
 ---@return string
@@ -358,6 +361,27 @@ describe("zellij backend", function()
       )
     end)
 
+    it("skips an exited session that list-sessions -s names, with or without another session running", function()
+      for _, answer in ipairs({
+        NO_SERVER,
+        { code = 1, stdout = "", stderr = "Session 'skuA' not found. The following sessions are active:\nskuB\n" },
+      }) do
+        local r = routes()
+        r[PANES_A] = answer
+        rec = record(r)
+        local list, err = zellij.list(tools.all())
+        rec.restore()
+        rec = nil
+        expect.equality(err, nil)
+        expect.equality(
+          vim.tbl_map(function(s)
+            return s.id
+          end, list),
+          { "zellij:skuB:terminal_5" }
+        )
+      end
+    end)
+
     it("maps any other failure of a step to backend_error with its exit code", function()
       for _, step in ipairs({ LIST_SESSIONS, PANES_A }) do
         local r = routes()
@@ -410,22 +434,26 @@ describe("zellij backend", function()
       expect.equality(#list, 3)
     end)
 
-    it("skips a vanished session only for exit 1 with \"Session '...' not found\"", function()
-      for _, failed in ipairs({
-        { code = 2, stdout = "", stderr = "Session 'skuA' not found\n" },
-        { code = 1, stdout = "", stderr = "Session 'skuA' exploded\n" },
-        { code = 1, stdout = "", stderr = "no skuA not found\n" },
-      }) do
-        local r = routes()
-        r[PANES_A] = failed
-        rec = record(r)
-        local list, err = zellij.list(tools.all())
-        rec.restore()
-        rec = nil
-        expect.equality(list, nil)
-        expect.equality({ err.id, err.code }, { "backend_error", failed.code })
+    it(
+      'skips a vanished session only for exit 1 with "Session \'...\' not found" or "There is no active session!"',
+      function()
+        for _, failed in ipairs({
+          { code = 2, stdout = "", stderr = "Session 'skuA' not found\n" },
+          { code = 1, stdout = "", stderr = "Session 'skuA' exploded\n" },
+          { code = 1, stdout = "", stderr = "no skuA not found\n" },
+          { code = 2, stdout = "", stderr = "There is no active session!\n" },
+        }) do
+          local r = routes()
+          r[PANES_A] = failed
+          rec = record(r)
+          local list, err = zellij.list(tools.all())
+          rec.restore()
+          rec = nil
+          expect.equality(list, nil)
+          expect.equality({ err.id, err.code }, { "backend_error", failed.code })
+        end
       end
-    end)
+    )
 
     it("treats zellij as outside when only ZELLIJ_SESSION_NAME is set", function()
       vim.env.ZELLIJ_SESSION_NAME = "skuB"
@@ -552,8 +580,12 @@ describe("zellij backend", function()
     end)
 
     it("is false when the session is gone", function()
-      rec = record({ [PANES_A] = NOT_FOUND })
-      expect.equality(is_running(claude()), false)
+      for _, gone in ipairs({ NOT_FOUND, NO_SERVER }) do
+        rec = record({ [PANES_A] = gone })
+        expect.equality(is_running(claude()), false)
+        rec.restore()
+        rec = nil
+      end
     end)
 
     it("stays true when zellij fails or prints something unreadable, so no attached session is dropped", function()
