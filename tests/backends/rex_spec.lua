@@ -554,10 +554,10 @@ describe("rex backend", function()
   end)
 
   describe("start", function()
-    local claude, opts, new_process, inspect_key, split_head, split_key, orig_hrtime, orig_wait, orig_name, clock
+    local claude, opts, new_process, inspect_key, split_head, split_key, orig_hrtime, orig_wait, orig_name, clock, sleeps
     before_each(function()
       -- `start` polls on a clock that moves only through `vim.wait`: the specs take no real wait.
-      orig_hrtime, orig_wait, orig_name, clock = vim.uv.hrtime, vim.wait, proc.name, 0
+      orig_hrtime, orig_wait, orig_name, clock, sleeps = vim.uv.hrtime, vim.wait, proc.name, 0, {}
       vim.uv.hrtime = function()
         return clock * 1e6
       end
@@ -566,6 +566,7 @@ describe("rex backend", function()
         if cond then
           return orig_wait(ms, cond, ...)
         end
+        table.insert(sleeps, ms)
         clock = clock + ms
         return true
       end
@@ -690,6 +691,7 @@ describe("rex backend", function()
         "block block:new1: its foreground never showed as claude (last seen: zsh); block block:new1 was left open",
       })
       expect.equality(clock, exec.DEFAULT_TIMEOUT_MS)
+      expect.equality(sleeps, helper.start_sleeps(nil, exec.DEFAULT_TIMEOUT_MS))
       -- The split and the polls only: nothing closed the block.
       expect.equality(rec.subs[#rec.subs][1], "block")
     end)
