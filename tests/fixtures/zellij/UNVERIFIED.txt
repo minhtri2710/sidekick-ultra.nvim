@@ -27,14 +27,17 @@ Seen live and relied on, with no fixture of their own:
   With no client attached, is_focused is never cleared on the pane focus left; the backend does not read it.
   A background session gets its layout from `--layout F attach --create-background S`; `new-tab` in a session with
   no client makes a 0x0 tab in 0.45.1, so tests/live/zellij.sh builds every tab from the creation layout.
+  `focus-pane-id` for a pane in another tab, with one client attached (0.46.1, tests/live/zellij-focus.sh): the
+  backend's focus, from nvim inside the mux and from nvim outside it, moves the client to the pane and switches its
+  visible tab. list-clients shows the client on the pane, list-tabs flags only that tab active, list-panes flags the
+  pane focused, and the client draws that tab. zellij applies it to the client that last sent keyboard input: a client
+  that never typed is not moved (only is_focused changes, as with no client attached), and with two clients only the one
+  that typed last moves (two clients: a probe run, not part of the live script).
 
 Still unverified (tests/live/zellij.sh must settle each):
   an empty answer of list-panes or list-sessions
                            exit 0 with nothing printed, seen once. Cause unknown; the backend reports it as "zellij did
                            not answer" and never as no panes or no sessions.
-  focus-pane-id for a pane in another tab
-                           is_focused moves inside that tab, but list-tabs flags no tab active with no client attached,
-                           so that the visible tab switches is not shown.
   list-panes on an exited (resurrectable) session
                            `list-sessions -s` may name it; the backend skips it only on exit 1 with
                            "Session '...' not found".
