@@ -229,6 +229,23 @@ AGENTS_SID=$(printf '%s' "$created" | jq -er '.session_id')
 CLAUDE_BLOCK=$(printf '%s' "$created" | jq -er '.initial_windows[0].block_ids[0]')
 created=$(rexc window new -s "$AGENTS_SID" codex -c "$ROOT/work" --focus=false --json -- "$ROOT/bin/codex")
 CODEX_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+# Readiness: the driver discovers at once, so wait (up to 10 s) until each stub block's foreground is its stub, as rex
+# reports it (argv0), the way the server readiness probe waits above. Each block's last answer is printed.
+stub_ready() { # <block> <stub name>
+  local answer
+  for _ in $(seq 1 50); do
+    answer=$(rexc block call -s "$AGENTS_SID" -b "$1" process 2>/dev/null) || answer=
+    if [ "$(printf '%s' "$answer" | jq -r '.foreground.argv0 // empty' 2>/dev/null)" = "$2" ]; then
+      echo "ready: $2 block $1: $answer"
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "refusing: the $2 block $1 never showed its stub as the foreground; last answer: $answer" >&2
+  exit 1
+}
+stub_ready "$CLAUDE_BLOCK" claude
+stub_ready "$CODEX_BLOCK" codex
 
 # The driver runs inside a rex block, so TERM_PROGRAM and REX_BLOCK are set for `inside()` and `start`.
 cat >"$ROOT/driver.lua" <<EOF
