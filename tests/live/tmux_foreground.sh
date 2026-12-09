@@ -40,8 +40,10 @@
 #
 # Every tmux call names the private socket /tmp/sku-live-tmux-fg/tmux.sock with -S (own HOME, TMPDIR and TMUX_TMPDIR,
 # -f /dev/null), and the run ends with kill-server and rm -rf of that literal root. The run records each process it
-# starts (the tmux server and every process below it, by pid and start time) and fails if any of them outlives the
-# teardown.
+# starts (the tmux server and every process below it, by pid and start time). kill-server does not end them all: on
+# macOS npm, the npx row's session leader, stays stuck exiting while its toolstub runs on; on Linux dash does not hang
+# up the background row's job. So the teardown sends TERM, by recorded pid, to each one still running after
+# kill-server, waits up to 5s, and fails the run for each one left.
 set -eu
 
 [ "${SKU_LIVE:-}" = 1 ] || {
@@ -138,53 +140,20 @@ still_running() {
     if [ "$(started_at "${w%%=*}")" = "${w#*=}" ]; then echo "$w"; fi
   done
 }
-# The processes below npm in the npx row (toolstub), as pid=start-time words. kill-server does not end them on macOS:
-# npm, the pane's session leader, gets the hangup and stays stuck exiting (state E) while toolstub, in npm's group,
-# keeps running. So the teardown ends them itself, before kill-server.
-NPX_TOOL=
-P_NPX=
-record_npx_tool() {
-  [ -z "$NPX_TOOL" ] && [ -n "$P_NPX" ] || return 0
-  npm_pid=$(tm display-message -p -t "$P_NPX" '#{pane_pid}' 2>/dev/null) || return 0
-  case "$npm_pid" in [0-9]*) ;; *) return 0 ;; esac
-  saved=$STARTED
-  STARTED=
-  record_tree "$npm_pid"
-  NPX_TOOL=$STARTED
-  STARTED=$saved
-}
-# TERM the npx row's tool by its recorded pid and wait up to 5s for it to end; FAIL past that.
-end_npx_tool() {
-  record_npx_tool
-  for w in $NPX_TOOL; do
-    if [ "$(started_at "${w%%=*}")" = "${w#*=}" ]; then
-      say kill -TERM "${w%%=*}"
-      kill -TERM "${w%%=*}" 2>/dev/null || true
-    fi
-  done
-  for w in $NPX_TOOL; do
-    n=0
-    while kill -0 "${w%%=*}" 2>/dev/null && [ "$(started_at "${w%%=*}")" = "${w#*=}" ]; do
-      if [ "$n" -ge 50 ]; then
-        echo "FAIL teardown: the npx row's tool, pid ${w%%=*}, did not end within 5s of TERM"
-        return 1
-      fi
-      sleep 0.1
-      n=$((n + 1))
-    done
-  done
-}
 
 cleanup() {
   status=$?
   trap - EXIT INT TERM
   if [ "$CREATED" = 1 ]; then
     record_started
-    if ! end_npx_tool; then [ "$status" != 0 ] || status=1; fi
     tm kill-server 2>/dev/null || true
-    # Wait up to 5s for every recorded process to end; each one still running then fails the run.
-    n=0
     left=$(still_running)
+    for w in $left; do
+      say kill -TERM "${w%%=*}"
+      kill -TERM "${w%%=*}" 2>/dev/null || true
+    done
+    # Wait up to 5s for them to end; each one still running then fails the run.
+    n=0
     while [ -n "$left" ] && [ "$n" -lt 50 ]; do
       sleep 0.1
       n=$((n + 1))
@@ -216,8 +185,10 @@ ln -s "$NPX_BIN" "$R/bin/npx"
 cat >"$R/loop.sh" <<'LOOP'
 while IFS= read -r line; do printf 'got:%s\n' "$line"; done
 LOOP
-cat >"$R/idle.sh" <<'IDLE'
-while :; do sleep 60; done
+# Blocks on a FIFO nobody writes: no child process, so nothing it starts can outlive it.
+mkfifo "$R/idle.fifo"
+cat >"$R/idle.sh" <<IDLE
+read -r _ <>$R/idle.fifo
 IDLE
 cat >"$R/titled.js" <<'NODE'
 process.title = "titled tool";
@@ -551,8 +522,6 @@ for row in fishnojc=$P_FISHNOJC bashtty=$P_BASHTTY; do
   JOBS="$JOBS ${row%%=*}=$job"
 done
 record_started
-record_npx_tool
-[ -n "$NPX_TOOL" ] || die "could not read the npx row's tool below npm"
 
 say nvim "(headless, output $R/out/drive.txt)"
 tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" SKU_AGAIN_FIRST="$AGAIN_FIRST" \
