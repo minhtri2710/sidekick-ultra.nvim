@@ -11,12 +11,35 @@ local M = {}
 ---What a tool's `is_proc` is asked about; built only in `matches`.
 ---@class sidekick_ultra.ProcInfo
 ---@field pid? integer the process id; absent when the backend sees no pid
----@field cmd string one program name, never a path or a command line: the process's name, the basename of its argv0,
----   or for a node or python interpreter the name of the script it runs (see procname). An empty name is never tested.
+---@field cmd string one program name, never a path or a command line: the process's name (see `name`), the basename of
+---   its argv0, or for a node or python interpreter the name of the script it runs (see procname). An empty name is never
+---   tested.
 
+---Where Linux shows its processes. Specs point it at a directory of their own.
+M.PROC_DIR = "/proc"
+
+---A process's name: the basename of its argv0 (everything up to the last "/" dropped, as nvim does on macOS), or the
+---title a program set over it. On macOS and Windows that is what `nvim_get_proc` reads (`ps -o comm=` on macOS gives
+---argv0 whole: a long name, `exec -a foo` and a process title, seen live). On Linux `nvim_get_proc` reads the kernel's
+---`comm`, which is cut at 15 bytes, so a program named `averyverylongtoolname` would be `averyverylongto` and match no
+---tool. There argv0 is read from `/proc/<pid>/cmdline` instead: it is whole, it is what `exec -a` sets and a process
+---title overwrites (as on macOS), and any user can read it. `/proc/<pid>/exe` would not do: it names the file that runs
+---(the version-named file Claude Code's `claude` link points to, `node` for a titled node process, the real file for
+---`exec -a`), and another user's is unreadable. Only argv0 is kept; the rest of the command line is dropped here.
 ---@param pid integer
----@return string? name as nvim reads it; nil when the process is not visible to this nvim
+---@return string? name nil when the process is not visible to this nvim, or on Linux has no argv0 (a zombie, a kernel
+---   thread), which runs no tool
 function M.name(pid)
+  if exec.LINUX then
+    local file = io.open(("%s/%d/cmdline"):format(M.PROC_DIR, pid), "rb")
+    if not file then
+      return nil
+    end
+    local argv = file:read("a")
+    file:close()
+    local name = (((argv or ""):match("^[^%z]*") or ""):gsub("^.*/", ""))
+    return name ~= "" and name or nil
+  end
   local ok, info = pcall(vim.api.nvim_get_proc, pid)
   if ok and type(info) == "table" and type(info.name) == "string" then
     return info.name

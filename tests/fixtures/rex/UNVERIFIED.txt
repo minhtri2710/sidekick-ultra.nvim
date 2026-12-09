@@ -38,6 +38,17 @@ Seen live and relied on, with no fixture of their own:
     EVIDENCE SCRIPT: pyc foreground ... name="Python" ... script absent
     EVIDENCE SCRIPT: nodee foreground ... name="node" ... script absent
     discovered rex:block:... tool=pyagent ... proc=Python   (no discovered line for the -c or -e block)
+  Rediscovery of a two-block layer (tests/live/rex.sh, TB rows; rex 0.1.0-preview.27, 2026-12-09): one layer holding a
+  shell block with the claude stub and a codex stub split right. Discovery listed both blocks with the pids `process`
+  reported, and after each change listed exactly what rex then reported, no id twice, the attached records replaced
+  (block ids shortened here):
+    EVIDENCE TB: two blocks: rex view layers [["block:...-2253-...","block:...-22c5-..."]]
+    EVIDENCE TB: restart in the same block: claude pid 69879 -> 70495, changed=true
+    EVIDENCE TB: restart in the same block: attached {"rex:block:...-22c5-...":{"tool":"codex","running":true,
+      "pid":69884},"rex:block:...-2253-...":{"tool":"claude","running":true,"pid":70495}}
+    EVIDENCE TB: close one block: discovered {"rex:block:...-2253-...":{"tool":"claude","pid":70495}}
+    EVIDENCE TB: start another block: discovery matches rex=true, ids unique among 7 listed=true
+    EVIDENCE TB: attach the new block: attached as expected=true
 
 Written by hand:
   process_bad.json, status_bad.json
@@ -51,6 +62,4 @@ Written by hand:
                            {state,kind,app,msg,owner.pid} are firstmate's findings on rex API revision 5 (same file).
 
 Still unverified:
-  rediscovery of a two-block layer
-                           the shape was seen live; discovery over it is pinned by the spec only.
   program_status records   see the hand-written status fixtures above.

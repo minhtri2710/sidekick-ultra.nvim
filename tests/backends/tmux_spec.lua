@@ -72,30 +72,27 @@ local function pane_answers(tty, modes)
   end
 end
 
----Replace `exec.run`. `routes` maps the subcommand (the first argument after an optional `-S <socket>`, or `ps` for a
----`ps` call) to its answer (see the recorder in tests/helpers/backend.lua). A subcommand without a route fails the
----case.
+---Replace `exec.run`. `routes` maps the subcommand (the first argument after `-u` and an optional `-S <socket>`, or
+---`ps` for a `ps` call) to its answer (see the recorder in tests/helpers/backend.lua). A subcommand without a route
+---fails the case.
 ---@param routes table<string, string|table|fun(n: integer, argv: string[]): string|table>
 local function record(routes)
   return helper.record(routes, function(argv)
-    return argv[1] == "ps" and "ps" or argv[2] == "-S" and argv[4] or argv[2]
+    return argv[1] == "ps" and "ps" or argv[3] == "-S" and argv[5] or argv[3]
   end)
 end
 
----A process table for `nvim_get_proc` / `nvim_get_proc_children`: pid -> { name, kids }. A pid without an entry is
----unreadable (both calls fail for it).
+---A process table for `proc.name` / `nvim_get_proc_children`: pid -> { name, kids }. A pid without an entry is
+---unreadable (no name, and the children read fails).
 ---@param procs table<integer, { name: string, kids?: integer[] }>
 ---@return fun() restore
 ---@return table<integer, integer> visits how many times each pid's children were read
 local function fake_procs(procs)
-  local get, children = vim.api.nvim_get_proc, vim.api.nvim_get_proc_children
+  local proc = require("sidekick-ultra.proc")
+  local name, children = proc.name, vim.api.nvim_get_proc_children
   local visits = {}
-  vim.api.nvim_get_proc = function(pid)
-    local p = procs[pid]
-    if not p then
-      error("no such process")
-    end
-    return { name = p.name, ppid = 1 }
+  proc.name = function(pid)
+    return procs[pid] and procs[pid].name
   end
   vim.api.nvim_get_proc_children = function(pid)
     local p = procs[pid]
@@ -107,7 +104,7 @@ local function fake_procs(procs)
     return visits[pid] > 3 and {} or p.kids or {}
   end
   return function()
-    vim.api.nvim_get_proc, vim.api.nvim_get_proc_children = get, children
+    proc.name, vim.api.nvim_get_proc_children = name, children
   end, visits
 end
 
@@ -226,7 +223,40 @@ describe("tmux backend", function()
     it("calls tmux with no -S and no -L by default", function()
       rec = record({ ["list-panes"] = fixture("list_panes_empty") })
       tmux.list(tools.all())
-      expect.equality(rec.argvs(), { { "tmux", "list-panes", "-a", "-F", LIST_FORMAT } })
+      expect.equality(rec.argvs(), { { "tmux", "-u", "list-panes", "-a", "-F", LIST_FORMAT } })
+    end)
+
+    -- Without -u a client whose locale is not UTF-8 gets every tab of the list-panes rows as "_" (seen live, LANG=C).
+    it("passes -u first on every call, so tmux prints tabs to a client of any locale", function()
+      vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
+      use_procs({ [58500] = { name = "sh" } })
+      rec = record({
+        ["list-panes"] = fixture("list_panes_empty"),
+        ["split-window"] = fixture("split_window"),
+        ["display-message"] = pane_answers("/dev/ttys001\n", "0\n"),
+        ps = ps_answers(nil, "7 ttys001\n"),
+        ["send-keys"] = "",
+        ["load-buffer"] = "",
+        ["paste-buffer"] = "",
+        ["select-window"] = "",
+      })
+      local s = { pane = "%1", pid = 7, tmux_session = "other" }
+      expect.equality(type(tmux.list(tools.all())), "table")
+      expect.equality(tmux.start(tools.get("claude"), { cwd = "/w", env = {} }) ~= nil, true)
+      expect.equality(tmux.send(s, "x") ~= nil, true)
+      expect.equality(tmux.submit(s) ~= nil, true)
+      expect.equality(tmux.focus(s) ~= nil, true)
+      local subs = {}
+      for _, argv in ipairs(rec.argvs()) do
+        if argv[1] ~= "ps" then
+          expect.equality(vim.list_slice(argv, 1, 2), { "tmux", "-u" })
+          subs[argv[3]] = true
+        end
+      end
+      local seen = vim.tbl_keys(subs)
+      table.sort(seen)
+      local want = { "display-message", "list-panes", "load-buffer", "paste-buffer", "select-window", "send-keys" }
+      expect.equality(seen, vim.list_extend(want, { "split-window" }))
     end)
 
     it("passes -S <socket> before the subcommand on every call when tmux.socket is set", function()
@@ -248,7 +278,7 @@ describe("tmux backend", function()
       for _, argv in ipairs(rec.argvs()) do
         -- ps is not a tmux call: no socket flag (see "interpreters").
         if argv[1] ~= "ps" then
-          expect.equality(vim.list_slice(argv, 1, 3), { "tmux", "-S", "/tmp/sku.sock" })
+          expect.equality(vim.list_slice(argv, 1, 4), { "tmux", "-u", "-S", "/tmp/sku.sock" })
         end
       end
     end)
@@ -320,7 +350,7 @@ describe("tmux backend", function()
         },
       })
       expect.equality(rec.argvs(), {
-        { "tmux", "list-panes", "-a", "-F", LIST_FORMAT },
+        { "tmux", "-u", "list-panes", "-a", "-F", LIST_FORMAT },
         term_call(58101),
         term_call(58200),
       })
@@ -498,7 +528,7 @@ describe("tmux backend", function()
         use_procs({ [58100] = { name = "bash", kids = { 58101 } }, [58101] = { name = "claude" } })
         local list, err = tmux.list(tools.all())
         expect.equality({ list, err }, { {} })
-        expect.equality(rec.argvs(), { { "tmux", "list-panes", "-a", "-F", LIST_FORMAT }, term_call(58101) })
+        expect.equality(rec.argvs(), { { "tmux", "-u", "list-panes", "-a", "-F", LIST_FORMAT }, term_call(58101) })
       end)
 
       it("does not list a tool that runs in the background, whatever the number of its processes", function()
@@ -515,7 +545,7 @@ describe("tmux backend", function()
         expect.equality({ list, err }, { {} })
         -- One ps per matched process, as neither is in front.
         expect.equality(rec.argvs(), {
-          { "tmux", "list-panes", "-a", "-F", LIST_FORMAT },
+          { "tmux", "-u", "list-panes", "-a", "-F", LIST_FORMAT },
           term_call(58201),
           term_call(58202),
         })
@@ -587,7 +617,7 @@ describe("tmux backend", function()
             end, list),
             { { "tmux:%4", "named", name } }
           )
-          expect.equality(rec.argvs(), { { "tmux", "list-panes", "-a", "-F", LIST_FORMAT }, term_call(58400) })
+          expect.equality(rec.argvs(), { { "tmux", "-u", "list-panes", "-a", "-F", LIST_FORMAT }, term_call(58400) })
           rec.restore()
         end
         rec = nil
@@ -936,6 +966,7 @@ describe("tmux backend", function()
       expect.equality(rec.argvs(), {
         {
           "tmux",
+          "-u",
           "split-window",
           "-h",
           "-d",
@@ -979,7 +1010,7 @@ describe("tmux backend", function()
       setup({ socket = "/tmp/sku.sock" })
       rec = record({ ["split-window"] = SPLIT })
       tmux.start(tools.get("claude"), { cwd = "/w", env = {} })
-      expect.equality(vim.list_slice(rec.argvs()[1], 1, 4), { "tmux", "-S", "/tmp/sku.sock", "split-window" })
+      expect.equality(vim.list_slice(rec.argvs()[1], 1, 5), { "tmux", "-u", "-S", "/tmp/sku.sock", "split-window" })
     end)
 
     it("returns a session that counts as running at once, and does not focus", function()
@@ -1080,13 +1111,13 @@ describe("tmux backend", function()
         local text = "line one\nline two\n  indented"
         expect.equality(tmux.send(SESSION, text) ~= nil, true)
         local argvs = rec.argvs()
-        local buffer = argvs[4][4]
+        local buffer = argvs[4][5]
         expect.equality(buffer:match("^sku%-%d+%-%d+$") ~= nil, true)
-        expect.equality(argvs[1], { "tmux", "display-message", "-p", "-t", "%2", FOREGROUND })
+        expect.equality(argvs[1], { "tmux", "-u", "display-message", "-p", "-t", "%2", FOREGROUND })
         expect.equality(argvs[2], term_call(7))
-        expect.equality(argvs[3], { "tmux", "display-message", "-p", "-t", "%2", "#{pane_in_mode}" })
-        expect.equality(argvs[4], { "tmux", "load-buffer", "-b", buffer, "-" })
-        expect.equality(argvs[5], { "tmux", "paste-buffer", "-b", buffer, "-d", "-r", "-S", "-t", "%2" })
+        expect.equality(argvs[3], { "tmux", "-u", "display-message", "-p", "-t", "%2", "#{pane_in_mode}" })
+        expect.equality(argvs[4], { "tmux", "-u", "load-buffer", "-b", buffer, "-" })
+        expect.equality(argvs[5], { "tmux", "-u", "paste-buffer", "-b", buffer, "-d", "-r", "-S", "-t", "%2" })
         expect.equality(rec.calls[4].opts.stdin, text)
         -- Nothing else: no copy-mode call for a pane in no mode, and no key, so no Enter.
         expect.equality(#rec.calls, 5)
@@ -1101,7 +1132,7 @@ describe("tmux backend", function()
           keys(),
           { "display-message", "ps", "display-message", "copy-mode", "load-buffer", "paste-buffer" }
         )
-        expect.equality(rec.argvs()[4], { "tmux", "copy-mode", "-q", "-t", "%2" })
+        expect.equality(rec.argvs()[4], { "tmux", "-u", "copy-mode", "-q", "-t", "%2" })
         rec.restore()
       end
       rec = nil
@@ -1140,7 +1171,7 @@ describe("tmux backend", function()
       rec = record(routes_of("0\n", { ["load-buffer"] = "", ["paste-buffer"] = "" }))
       tmux.send(SESSION, "a")
       tmux.send(SESSION, "b")
-      expect.no_equality(rec.argvs()[4][4], rec.argvs()[9][4])
+      expect.no_equality(rec.argvs()[4][5], rec.argvs()[9][5])
     end)
 
     it("stops when the buffer cannot be loaded, without pasting", function()
@@ -1158,8 +1189,8 @@ describe("tmux backend", function()
       }))
       local res, err = tmux.send({ pane = "%99", pid = 7 }, "x")
       expect.equality({ res, err.id }, { nil, "backend_error" })
-      local buffer = rec.argvs()[4][4]
-      expect.equality(rec.argvs()[6], { "tmux", "delete-buffer", "-b", buffer })
+      local buffer = rec.argvs()[4][5]
+      expect.equality(rec.argvs()[6], { "tmux", "-u", "delete-buffer", "-b", buffer })
     end)
 
     describe("when the tool is not the pane's foreground program", function()
@@ -1209,8 +1240,8 @@ describe("tmux backend", function()
       rec = record({ ["display-message"] = "0\n", ["send-keys"] = "" })
       expect.equality(tmux.submit({ pane = "%2" }) ~= nil, true)
       expect.equality(rec.argvs(), {
-        { "tmux", "display-message", "-p", "-t", "%2", "#{pane_in_mode}" },
-        { "tmux", "send-keys", "-t", "%2", "Enter" },
+        { "tmux", "-u", "display-message", "-p", "-t", "%2", "#{pane_in_mode}" },
+        { "tmux", "-u", "send-keys", "-t", "%2", "Enter" },
       })
     end)
 
@@ -1218,9 +1249,9 @@ describe("tmux backend", function()
       rec = record({ ["display-message"] = "1\n", ["copy-mode"] = "", ["send-keys"] = "" })
       expect.equality(tmux.submit({ pane = "%2" }) ~= nil, true)
       expect.equality(rec.argvs(), {
-        { "tmux", "display-message", "-p", "-t", "%2", "#{pane_in_mode}" },
-        { "tmux", "copy-mode", "-q", "-t", "%2" },
-        { "tmux", "send-keys", "-t", "%2", "Enter" },
+        { "tmux", "-u", "display-message", "-p", "-t", "%2", "#{pane_in_mode}" },
+        { "tmux", "-u", "copy-mode", "-q", "-t", "%2" },
+        { "tmux", "-u", "send-keys", "-t", "%2", "Enter" },
       })
     end)
 
@@ -1243,7 +1274,7 @@ describe("tmux backend", function()
         expect.equality(
           vim.tbl_contains(
             vim.tbl_map(function(argv)
-              return argv[2]
+              return argv[3]
             end, rec.argvs()),
             "send-keys"
           ),
@@ -1256,7 +1287,7 @@ describe("tmux backend", function()
   end)
 
   describe("focus", function()
-    local SELECT = { "tmux", "select-window", "-t", "%2", ";", "select-pane", "-t", "%2" }
+    local SELECT = { "tmux", "-u", "select-window", "-t", "%2", ";", "select-pane", "-t", "%2" }
 
     it("selects the window and the pane in one invocation, with ; as its own argument", function()
       vim.env.TMUX, vim.env.TMUX_PANE = nil, nil
@@ -1270,7 +1301,7 @@ describe("tmux backend", function()
       rec = record({ ["display-message"] = fixture("display_session"), ["select-window"] = "" })
       expect.equality(tmux.focus({ pane = "%2", tmux_session = "other" }) ~= nil, true)
       expect.equality(rec.argvs(), {
-        { "tmux", "display-message", "-p", "-t", "%0", "#{session_name}" },
+        { "tmux", "-u", "display-message", "-p", "-t", "%0", "#{session_name}" },
         vim.list_extend(vim.deepcopy(SELECT), { ";", "switch-client", "-t", "%2" }),
       })
     end)

@@ -2,7 +2,8 @@
 # Live run of the tmux backend's foreground rule, on macOS or Linux, against a private tmux server and stub programs.
 # Not part of make check. Needs SKU_LIVE=1, SKU_NODE (the absolute path of a node binary, with npx beside it or on PATH),
 # SKU_BASH (the absolute path of a bash binary that still runs when copied: macOS kills a copy of /bin/bash, so give it
-# Homebrew's there) and SKU_FISH (the absolute path of a fish binary).
+# Homebrew's there) and SKU_FISH (the absolute path of a fish binary). SKU_LIVE_LANG, when set, is the LANG of every
+# tmux client and of nvim (one word); unset, they get no LANG, LC_ALL or LC_CTYPE.
 #
 # A pane is a session only while the matched process is the pane's foreground program. tmux names a pane's program
 # differently per platform (on Linux argv[0] of the foreground group's leader, cut at the first space; on macOS the
@@ -26,6 +27,12 @@
 #   bashtty    plainstub typed with <&2 & into bash with set +m: the same shape in bash       not a session, send refused
 #   npx        npx runs a local node bin; npm leads the group and waits (unsupported)         not a session
 #   wrapped    sh -c "plainstub ...; :" forks plainstub and waits (unsupported)               not a session
+#   startpath  the stub startpathstub, the pane's own process, started with -c $R/startdir, moves to a directory tmux
+#              cannot read, so #{pane_current_path} is empty and the list's last field is #{pane_start_path}: on
+#              macOS a disk image it cd's into is force-detached (the cwd vnode is dead, proc_pidinfo answers no
+#              path); on Linux it chdirs to $R/elsewhere and makes itself non-dumpable (prctl PR_SET_DUMPABLE 0),
+#              so tmux's readlink of /proc/<pid>/cwd fails (needs a run without CAP_SYS_PTRACE, as in a default
+#              container)                                                                    a session, cwd $R/startdir
 # The bash stubs are copies of SKU_BASH running a loop of builtins that prints "got:<line>" for each line it reads, so
 # a stub stays its own process and never runs what it reads. The node stub does the same.
 #
@@ -72,21 +79,23 @@ case "$FISH_BIN" in /*) ;; *) die "preflight: set SKU_FISH to the absolute path 
 [ -x /usr/bin/script ] || die "preflight: /usr/bin/script is not executable"
 [ -x /usr/bin/perl ] || die "preflight: /usr/bin/perl is not executable"
 [ -x /bin/dash ] || die "preflight: /bin/dash is not executable"
+OS=$(uname -s)
+if [ "$OS" = Darwin ]; then
+  [ -x /usr/bin/hdiutil ] || die "preflight: /usr/bin/hdiutil is not executable"
+fi
 [ -e "$R" ] && die "$R already exists; remove it yourself after looking at it"
 
-# tmux on Linux prints a list's tab separators as "_" unless the client's locale is UTF-8. C.UTF-8 is the UTF-8 locale a
-# minimal Linux has; macOS has en_US.UTF-8.
-case "$(uname -s)" in
-  Linux) LOCALE=C.UTF-8 ;;
-  *) LOCALE=en_US.UTF-8 ;;
-esac
-
 CREATED=0
+MNT=
 SOCK="$R/tmux.sock"
 ISO_PATH="$R/bin:/usr/bin:/bin"
 USER_NAME=$(id -un)
 # npm runs offline from its own cache under the root: the npx row runs a bin from $R/work/node_modules only.
-TM_ENV="-i HOME=$R/home TMPDIR=$R/tmp TMUX_TMPDIR=$R/tmp PATH=$ISO_PATH LANG=$LOCALE TERM=xterm-256color
+# No UTF-8 locale on purpose: no LANG, or LANG=$SKU_LIVE_LANG when that is set (C, say). A tmux client whose locale is
+# not UTF-8 prints every tab of a list as "_" unless it is given -u, which the backend passes; the run checks that too.
+LANG_WORD=
+[ -z "${SKU_LIVE_LANG:-}" ] || LANG_WORD="LANG=$SKU_LIVE_LANG"
+TM_ENV="-i HOME=$R/home TMPDIR=$R/tmp TMUX_TMPDIR=$R/tmp PATH=$ISO_PATH $LANG_WORD TERM=xterm-256color
   SHELL=/bin/sh USER=$USER_NAME LOGNAME=$USER_NAME npm_config_cache=$R/npmcache npm_config_offline=true
   npm_config_update_notifier=false"
 
@@ -106,6 +115,10 @@ cleanup() {
   if [ "$CREATED" = 1 ]; then
     tm kill-server 2>/dev/null || true
     sleep 1
+    if [ -n "$MNT" ]; then
+      say hdiutil detach -force "$MNT"
+      /usr/bin/hdiutil detach -force "$MNT" >/dev/null 2>&1 || true
+    fi
     say rm -rf /tmp/sku-live-tmux-fg
     rm -rf /tmp/sku-live-tmux-fg
   fi
@@ -116,7 +129,7 @@ trap cleanup EXIT INT TERM
 say mkdir "$R"
 mkdir "$R"
 CREATED=1
-mkdir "$R/bin" "$R/home" "$R/tmp" "$R/work" "$R/out"
+mkdir "$R/bin" "$R/home" "$R/tmp" "$R/work" "$R/out" "$R/startdir" "$R/elsewhere"
 ln -s "$TMUX_BIN" "$R/bin/tmux"
 ln -s "$NODE_BIN" "$R/bin/node"
 ln -s "$NPX_BIN" "$R/bin/npx"
@@ -161,11 +174,30 @@ chmod 755 "$R/bin/inner"
 # The one-word command the started row runs: a script that execs plainstub on the loop, so the pid stays the same.
 printf '#!/bin/sh\nexec %s %s\n' "$R/bin/plainstub" "$R/loop.sh" >"$R/bin/startstub"
 chmod 755 "$R/bin/startstub"
+# The startpath row's stub: on macOS a copy of SKU_BASH that cd's to its first argument, on Linux a copy of perl that
+# chdirs there and makes itself non-dumpable; both then print "got:<line>" for each line they read.
+if [ "$OS" = Linux ]; then
+  cp /usr/bin/perl "$R/bin/startpathstub"
+  cat >"$R/startpath.pl" <<'PERL'
+chdir $ARGV[0] or die "chdir: $!";
+require "syscall.ph";
+syscall(&SYS_prctl, 4, 0, 0, 0, 0) == 0 or die "prctl: $!";
+$| = 1;
+while (my $line = <STDIN>) { print "got:$line"; }
+PERL
+else
+  cp "$BASH_BIN" "$R/bin/startpathstub"
+  {
+    # shellcheck disable=SC2016 # the stub's own $1
+    echo 'cd "$1" || exit 1'
+    cat "$R/loop.sh"
+  } >"$R/startpath.sh"
+fi
 
 cat >"$R/drive.lua" <<'EOF'
 -- Driver run by headless nvim outside the mux. Environment: SKU_REPO, SKU_OUT, SKU_SOCK, SKU_PANES (name=pane pairs),
 -- SKU_AGAIN_FIRST (the pid of the suspended first copy in the "again" row), SKU_MAIN_PANE (the first window's pane),
--- SKU_JOBS (name=pid pairs: the plainstub job of the fishnojc and bashtty rows).
+-- SKU_JOBS (name=pid pairs: the plainstub job of the fishnojc and bashtty rows), SKU_START_DIR (the startpath row's -c).
 local repo, out, sock = os.getenv("SKU_REPO"), os.getenv("SKU_OUT"), os.getenv("SKU_SOCK")
 vim.opt.rtp:prepend(repo)
 
@@ -205,14 +237,14 @@ local function run()
     tmux = { socket = sock },
     tools = {
       plain = { cmd = { "plainstub" } },
-      -- Which tool runs is not what this run checks. nvim reads the kernel's 15-byte name on Linux and the whole name
-      -- on macOS, so the prefix matches both.
-      long = { cmd = { "averyverylongtoolname" }, is_proc = "^averyverylongto" },
-      -- nvim reads argv0 (foo) on macOS and the file name on Linux.
-      aliased = { cmd = { "aliasstub" }, is_proc = [[^\(aliasstub\|foo\)$]] },
+      -- The default is_proc: the whole name, which the kernel cuts at 15 bytes on Linux; proc.name reads argv0 there.
+      long = { cmd = { "averyverylongtoolname" } },
+      -- proc.name reads argv0 (foo) on macOS and on Linux.
+      aliased = { cmd = { "aliasstub" }, is_proc = "^foo$" },
       titled = { cmd = { "titled" }, is_proc = "^titled tool$" },
       started = { cmd = { "startstub" }, is_proc = "^plainstub$" },
       npxtool = { cmd = { "npx", "toolstub" }, is_proc = "^toolstub$" },
+      startpath = { cmd = { "startpathstub" } },
     },
   })
   local registry = require("sidekick-ultra.registry")
@@ -232,7 +264,7 @@ local function run()
 
   -- What tmux, ps and nvim say about each row, for the log.
   local rows = { "own", "typed", "background", "suspended", "inner", "nojc", "again", "long", "aliased", "titled" }
-  for _, name in ipairs(vim.list_extend(rows, { "fishnojc", "bashtty", "npx", "wrapped" })) do
+  for _, name in ipairs(vim.list_extend(rows, { "fishnojc", "bashtty", "npx", "wrapped", "startpath" })) do
     local pane = panes[name]
     observe(name .. " #{pane_tty} #{pane_current_command}", format(pane, "#{pane_tty} #{pane_current_command}"))
   end
@@ -252,7 +284,7 @@ local function run()
     observe("suspended row after C-z: ps pgid tpgid tty", term.stdout)
   end
   local after = listed()
-  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled" }) do
+  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled", "startpath" }) do
     check(name .. " is a session", after[panes[name]] ~= nil, after)
   end
   for _, name in ipairs({ "background", "suspended", "inner", "nojc", "fishnojc", "bashtty", "npx", "wrapped" }) do
@@ -262,7 +294,19 @@ local function run()
   for _ in pairs(after) do
     n = n + 1
   end
-  check("nothing else is a session", n == 6, after)
+  check("nothing else is a session", n == 7, after)
+
+  -- The startpath row: tmux cannot read the program's directory, so the list's last field is the pane's start path.
+  local start_dir = os.getenv("SKU_START_DIR")
+  observe(
+    "startpath #{pane_current_path} | #{pane_start_path}",
+    format(panes.startpath, "[#{pane_current_path}] | [#{pane_start_path}]")
+  )
+  check("tmux prints no current path for the startpath pane", format(panes.startpath, "#{pane_current_path}") == "")
+  local from_start = after[panes.startpath]
+  observe("startpath session cwd", from_start and from_start.cwd)
+  local cwd_ok = from_start ~= nil and from_start.cwd == start_dir
+  check("the startpath session's cwd is the pane's start path", cwd_ok, from_start)
 
   -- A send to the job of a shell without job control, as if an attached session still named it, is refused and puts
   -- nothing on the shell's prompt.
@@ -393,13 +437,29 @@ P_FISHNOJC=$(shell_window "$FISH_BIN" "status job-control none; plainstub $R/loo
 P_BASHTTY=$(shell_window "$BASH_BIN" "set +m; plainstub $R/loop.sh <&2 &")
 P_NPX=$(own_window "$R/bin/npx" toolstub)
 P_WRAPPED=$(own_window /bin/sh -c "plainstub $R/loop.sh; :")
+if [ "$OS" = Linux ]; then
+  P_STARTPATH=$(tm new-window -d -t main: -c "$R/startdir" -P -F '#{pane_id}' -- \
+    "$R/bin/startpathstub" "$R/startpath.pl" "$R/elsewhere")
+else
+  /usr/bin/hdiutil create -quiet -size 4m -fs HFS+ -volname skulive "$R/tmp/startpath.dmg" || die "hdiutil create failed"
+  MNT=$(/usr/bin/hdiutil attach -nobrowse -mountrandom "$R" "$R/tmp/startpath.dmg" 2>/dev/null |
+    awk -F '\t' '$NF ~ /dmg\./ { print $NF }' | tail -n 1)
+  case "$MNT" in /*/dmg.*) ;; *) die "could not read the disk image's mount point: '$MNT'" ;; esac
+  P_STARTPATH=$(tm new-window -d -t main: -c "$R/startdir" -P -F '#{pane_id}' -- \
+    "$R/bin/startpathstub" "$R/startpath.sh" "$MNT")
+  sleep 2
+  say hdiutil detach -force "$MNT"
+  /usr/bin/hdiutil detach -force "$MNT" >/dev/null 2>&1 || die "hdiutil detach failed"
+  MNT=
+fi
 PANES="own=$P_OWN typed=$P_TYPED background=$P_BG suspended=$P_SUSP inner=$P_INNER nojc=$P_NOJC again=$P_AGAIN"
 PANES="$PANES long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED fishnojc=$P_FISHNOJC bashtty=$P_BASHTTY npx=$P_NPX"
-PANES="$PANES wrapped=$P_WRAPPED"
+PANES="$PANES wrapped=$P_WRAPPED startpath=$P_STARTPATH"
 for pair in main=$MAIN_PANE $PANES; do
   case "${pair#*=}" in %[0-9]*) ;; *) die "could not read a pane id from tmux: '$pair'" ;; esac
 done
 echo "platform: $(uname -sr), $("$TMUX_BIN" -V), $("$NVIM" --version | head -n 1), node $("$NODE_BIN" --version)"
+echo "locale: LANG=${SKU_LIVE_LANG:-(unset)}, no LC_ALL or LC_CTYPE"
 echo "panes: $PANES"
 sleep 4
 # The job of each shell row: the plainstub below the pane's shell.
@@ -414,7 +474,7 @@ done
 
 say nvim "(headless, output $R/out/drive.txt)"
 tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" SKU_AGAIN_FIRST="$AGAIN_FIRST" \
-  SKU_MAIN_PANE="$MAIN_PANE" SKU_JOBS="$JOBS" \
+  SKU_MAIN_PANE="$MAIN_PANE" SKU_JOBS="$JOBS" SKU_START_DIR="$R/startdir" \
   /usr/bin/perl -e 'alarm 120; exec @ARGV' -- "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua" || true
 
 fail=0
