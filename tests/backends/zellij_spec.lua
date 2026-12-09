@@ -781,6 +781,27 @@ describe("zellij backend", function()
       end
     )
 
+    -- vim.wait truncates its timeout to whole ms: a sleep under 1 ms returns at once (measured: wait(0.3) and wait(0.9)
+    -- take about 0.01 ms on 0.11.2 and 0.12.7), so the last steps before the deadline would read the pane back to back.
+    it("never sleeps under 1 ms, even when each answer takes a fraction of a ms", function()
+      local r = routes(" /bin/sh")
+      r[PANES_A] = timed({ with_command("node script.js") }, 0.3)
+      rec = record(r)
+      local session, err = start()
+      expect.equality(session, nil)
+      bound_error_names_everything(err)
+      polled_in_order()
+      expect.equality(
+        vim.tbl_filter(function(ms)
+          return ms < 1 or ms ~= math.floor(ms)
+        end, waits),
+        {}
+      )
+      -- The last sleep is rounded up to a whole ms: on this clock, which moves only by the sleeps asked for, the wait
+      -- ends less than 1 ms after its deadline.
+      expect.equality(clock >= WAIT_MS and clock < WAIT_MS + 1, true)
+    end)
+
     it("starts no poll after the deadline when the answers themselves are slow", function()
       local r = routes(" /bin/sh")
       r[PANES_A] = timed({ with_command("node script.js") }, 900)
