@@ -138,12 +138,49 @@ still_running() {
     if [ "$(started_at "${w%%=*}")" = "${w#*=}" ]; then echo "$w"; fi
   done
 }
+# The processes below npm in the npx row (toolstub), as pid=start-time words. kill-server does not end them on macOS:
+# npm, the pane's session leader, gets the hangup and stays stuck exiting (state E) while toolstub, in npm's group,
+# keeps running. So the teardown ends them itself, before kill-server.
+NPX_TOOL=
+P_NPX=
+record_npx_tool() {
+  [ -z "$NPX_TOOL" ] && [ -n "$P_NPX" ] || return 0
+  npm_pid=$(tm display-message -p -t "$P_NPX" '#{pane_pid}' 2>/dev/null) || return 0
+  case "$npm_pid" in [0-9]*) ;; *) return 0 ;; esac
+  saved=$STARTED
+  STARTED=
+  record_tree "$npm_pid"
+  NPX_TOOL=$STARTED
+  STARTED=$saved
+}
+# TERM the npx row's tool by its recorded pid and wait up to 5s for it to end; FAIL past that.
+end_npx_tool() {
+  record_npx_tool
+  for w in $NPX_TOOL; do
+    if [ "$(started_at "${w%%=*}")" = "${w#*=}" ]; then
+      say kill -TERM "${w%%=*}"
+      kill -TERM "${w%%=*}" 2>/dev/null || true
+    fi
+  done
+  for w in $NPX_TOOL; do
+    n=0
+    while kill -0 "${w%%=*}" 2>/dev/null && [ "$(started_at "${w%%=*}")" = "${w#*=}" ]; do
+      if [ "$n" -ge 50 ]; then
+        echo "FAIL teardown: the npx row's tool, pid ${w%%=*}, did not end within 5s of TERM"
+        return 1
+      fi
+      sleep 0.1
+      n=$((n + 1))
+    done
+  done
+}
 
 cleanup() {
   status=$?
   trap - EXIT INT TERM
   if [ "$CREATED" = 1 ]; then
     record_started
+    if ! end_npx_tool; then [ "$status" != 0 ] || status=1; fi
     tm kill-server 2>/dev/null || true
     # Wait up to 5s for every recorded process to end; each one still running then fails the run.
     n=0
@@ -514,6 +551,8 @@ for row in fishnojc=$P_FISHNOJC bashtty=$P_BASHTTY; do
   JOBS="$JOBS ${row%%=*}=$job"
 done
 record_started
+record_npx_tool
+[ -n "$NPX_TOOL" ] || die "could not read the npx row's tool below npm"
 
 say nvim "(headless, output $R/out/drive.txt)"
 tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" SKU_AGAIN_FIRST="$AGAIN_FIRST" \
