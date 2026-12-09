@@ -1,5 +1,5 @@
----The tmux backend: sessions are tmux panes. Every command is `tmux [-S <socket>] <subcommand>`. The shapes were probed
----against tmux 3.8; what the live run must still settle is listed in tests/fixtures/tmux/UNVERIFIED.txt.
+---The tmux backend: sessions are tmux panes. Every command is `tmux -u [-S <socket>] <subcommand>`. The shapes were
+---probed against tmux 3.8; what the live run must still settle is listed in tests/fixtures/tmux/UNVERIFIED.txt.
 ---
 ---tmux reports a pane's root process (`pane_pid`), not an agent, so a tool is found by walking that process's tree in
 ---nvim (`nvim_get_proc_children`, `nvim_get_proc`). On Unix Neovim answers those from its own fallback, which runs `ps`
@@ -22,9 +22,9 @@ local proc = require("sidekick-ultra.proc")
 ---@class sidekick_ultra.TmuxBackend: sidekick_ultra.Backend
 local M = { name = "tmux" }
 
----Fields of the `list-panes` rows, tab separated (the separator is a real tab: tmux passes it through). The working
----directory comes last, so a path that holds a tab stays whole; it is the pane's current path, or the path the pane
----was started in when tmux cannot read the current one.
+---Fields of the `list-panes` rows, tab separated (the separator is a real tab: tmux passes it through to a UTF-8
+---client, see `argv_of`). The working directory comes last, so a path that holds a tab stays whole; it is the pane's
+---current path, or the path the pane was started in when tmux cannot read the current one.
 local LIST_FORMAT = table.concat({
   "#{pane_id}",
   "#{pane_pid}",
@@ -90,10 +90,13 @@ function M.inside()
   return socket == nil or same_path(env:match("^[^,]*"), socket)
 end
 
+---`-u` marks the client as UTF-8. Without it, a client whose LC_ALL, LC_CTYPE or LANG (the first one set) names no
+---UTF-8 locale gets what a command prints with every byte outside printable ASCII, a tab too, turned into `_` (seen
+---live with LANG=C or unset, on Linux and macOS), so `list-panes` rows could not be split.
 ---@param args string[]
----@return string[] argv `tmux [-S socket] ...`
+---@return string[] argv `tmux -u [-S socket] ...`
 local function argv_of(args)
-  local argv = { "tmux" }
+  local argv = { "tmux", "-u" }
   if socket then
     vim.list_extend(argv, { "-S", socket })
   end
