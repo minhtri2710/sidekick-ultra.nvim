@@ -13,32 +13,45 @@ local function first_line(path)
   return vim.api.nvim_buf_get_lines(vim.fn.bufnr(path), 0, 1, false)[1]
 end
 
----The fs_event handles started while `hold_fs_events` is in place: handle -> its directory and callback.
----@type table<table, { dir: string, callback: function }>
+---The fs_event handles opened while `hold_fs_events` is in place and not yet closed: handle -> its directory and
+---callback once started.
+---@type table<table, { dir?: string, callback?: function }>
 local started = {}
+---Directories the OS refuses to watch while `hold_fs_events` is in place: directory -> the error `start` returns.
+---@type table<string, string>
+local refused = {}
 local new_fs_event = vim.uv.new_fs_event
 
----Hold back the operating system's file events. Each handle stays a real one on its directory (so `vim.uv.walk` sees
----it), but what the OS reports never reaches its callback: `edit` delivers the event instead. The OS's delivery has
----no bound a spec can wait out (macOS FSEvents takes seconds under load) and can carry a write made before the handle
----started, so a spec that waits for it races the OS.
+---Stand in for the operating system's file events: each handle is a table, not a libuv handle, and `edit` delivers
+---the event. The OS has no bound a spec can wait out, in either direction: its delivery (macOS FSEvents takes seconds
+---under load) can also carry a write made before the handle started, and closing a real handle on macOS blocks the
+---loop until FSEvents lets go of it (measured up to 363 ms under load), inside the wait of whatever flush follows.
+---A held handle keeps what libuv enforces on 0.11 and 0.12: a second close raises, and a closed handle does not start.
 local function hold_fs_events()
   vim.uv.new_fs_event = function()
-    local handle = new_fs_event()
-    if not handle then
-      return handle
-    end
     local held = {}
-    function held:start(dir, flags, callback)
-      local rc = handle:start(dir, flags, function() end)
-      if rc == 0 then
-        started[self] = { dir = dir, callback = callback }
+    local closed = false
+    started[held] = {}
+    function held:start(dir, _, callback)
+      if closed then
+        return nil, "EINVAL: invalid argument"
       end
-      return rc
+      if refused[dir] then
+        return nil, refused[dir]
+      end
+      local stat = vim.uv.fs_stat(dir)
+      if not (stat and stat.type == "directory") then
+        return nil, "ENOENT: no such file or directory: " .. dir
+      end
+      started[self] = { dir = dir, callback = callback }
+      return 0
     end
     function held:close()
+      if closed then
+        error(("handle %s is already closing"):format(tostring(self)))
+      end
+      closed = true
       started[self] = nil
-      handle:close()
     end
     return held
   end
@@ -47,6 +60,7 @@ end
 local function release_fs_events()
   vim.uv.new_fs_event = new_fs_event
   started = {}
+  refused = {}
 end
 
 ---Edit the file under its buffer, as the agent does, and deliver the change to every open handle on its directory, as
@@ -88,16 +102,10 @@ local function expect_no_reload(path)
   expect.equality(first_line(path), before)
 end
 
----The number of open fs_event handles in the loop: the watcher holds one per watched directory.
+---The number of fs_event handles the watcher opened and has not closed: it holds one per watched directory.
 ---@return integer
 local function fs_event_handles()
-  local n = 0
-  vim.uv.walk(function(handle)
-    if handle:get_type() == "fs_event" and not handle:is_closing() then
-      n = n + 1
-    end
-  end)
-  return n
+  return vim.tbl_count(started)
 end
 
 describe("watch", function()
@@ -212,6 +220,23 @@ describe("watch", function()
       end, 20),
       true
     )
+    registry.detach("herdr:claude1")
+    flush()
+    expect.equality(fs_event_handles(), base)
+  end)
+
+  it("closes a handle the OS refused to start, and watches the other directories", function()
+    local base = fs_event_handles()
+    -- Keyed as the watcher names the directory: vim.fs.dirname's form, forward slashes on Windows.
+    refused[vim.fs.dirname(file_a)] = "ENOSPC: no space left on device"
+    open(file_a)
+    vim.cmd("split")
+    open(file_b)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    expect.equality(fs_event_handles(), base + 1)
+    expect.equality(reloads(file_b, "watched"), true)
+    expect_no_reload(file_a)
     registry.detach("herdr:claude1")
     flush()
     expect.equality(fs_event_handles(), base)
