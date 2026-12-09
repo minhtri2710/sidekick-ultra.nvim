@@ -53,6 +53,25 @@ function M.ok(stdout)
   return { code = 0, stdout = stdout, stderr = "" }
 end
 
+---The sleeps of a backend's `start` wait (exec.start_step), written out so a change to the schedule fails the rows that
+---pin it: 1 ms, doubling up to 50 ms, then 50 ms each. With `bound`, the whole list of a wait that never finds its tool:
+---the sleeps until they add up to `bound` ms, the last one cut short there. Without, the first `n`.
+---@param n? integer
+---@param bound? integer
+---@return integer[]
+function M.start_sleeps(n, bound)
+  local list, total = {}, 0
+  while (n and #list < n) or (bound and total < bound) do
+    local ms = ({ 1, 2, 4, 8, 16, 32 })[#list + 1] or 50
+    if bound then
+      ms = math.min(ms, bound - total)
+    end
+    table.insert(list, ms)
+    total = total + ms
+  end
+  return list
+end
+
 ---@class sidekick_ultra.spec.Recorder
 ---@field calls { argv: string[], opts: table }[] every call, in order
 ---@field subs string[][] the second value of `route_key` for every call (the key as a one-element list if it gave none)

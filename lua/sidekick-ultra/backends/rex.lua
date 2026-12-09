@@ -255,8 +255,8 @@ function M.list(configured)
 end
 
 -- `start` waits for the new block's foreground to show as the tool: a block starts as the user's login shell, which
--- then execs the tool in the same pid (sometimes through an interpreter stage). Polls are exec.START_STEP_MS apart and
--- none starts once exec.DEFAULT_TIMEOUT_MS have passed since the split returned.
+-- then execs the tool in the same pid (sometimes through an interpreter stage). Polls follow exec.start_step's schedule
+-- and none starts once exec.DEFAULT_TIMEOUT_MS have passed since the split returned.
 ---@return number
 local function now()
   return vim.uv.hrtime() / 1e6
@@ -272,7 +272,7 @@ end
 local function started_session(tool, sid, bid)
   local own = { [tool.name] = tool }
   local deadline = now() + exec.DEFAULT_TIMEOUT_MS
-  local seen, last_exit
+  local seen, last_exit, sleeps = nil, nil, 0
   while true do
     local fg, fg_err, exit, gone = foreground(sid, bid)
     if fg_err then
@@ -298,7 +298,8 @@ local function started_session(tool, sid, bid)
     if now() >= deadline then
       break
     end
-    vim.wait(exec.START_STEP_MS)
+    sleeps = sleeps + 1
+    vim.wait(exec.start_step(sleeps, deadline - now()))
     if now() >= deadline then
       break
     end

@@ -712,13 +712,15 @@ describe("zellij backend", function()
       end
     end
 
-    ---`start` blocks the editor, so it ends as soon as the deadline is reached, whatever the step: every wait is as long
-    ---as the first, the run ends right after the last answer (`cost` ms after the last poll began) or after one wait
-    ---that began before the deadline, and it lasted until the deadline.
+    ---`start` blocks the editor, so it ends as soon as the deadline is reached, whatever the step: every wait follows
+    ---start's schedule (helper.start_sleeps) up to the last, which may be cut short at the deadline, the run ends right
+    ---after the last answer (`cost` ms after the last poll began) or after one wait that began before the deadline, and
+    ---it lasted until the deadline.
     ---@param cost integer how long each answer took
     local function ends_at_deadline(cost)
-      for _, ms in ipairs(waits) do
-        expect.equality(ms, waits[1])
+      local schedule = helper.start_sleeps(#waits)
+      for i, ms in ipairs(waits) do
+        expect.equality(ms == schedule[i] or (i == #waits and ms < schedule[i] and clock == WAIT_MS), true)
       end
       local after = clock - (polls[#polls] + cost)
       expect.equality(after == 0 or after == waits[#waits], true)
@@ -774,6 +776,7 @@ describe("zellij backend", function()
         expect.equality(#polls > 1, true)
         polled_in_order()
         expect.equality(#waits, #polls)
+        expect.equality(waits, helper.start_sleeps(nil, WAIT_MS))
         ends_at_deadline(0)
       end
     )
