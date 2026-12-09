@@ -14,7 +14,7 @@ local SECRET = helper.SECRET
 local fixture = helper.fixtures("tmux", ".txt")
 
 -- The working directory is the last field, and falls back to the start path when tmux has no current path.
-local LIST_FORMAT = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{pane_dead}\t#{pane_current_command}\t"
+local LIST_FORMAT = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{pane_dead}\t#{pane_tty}\t"
   .. "#{?pane_current_path,#{pane_current_path},#{pane_start_path}}"
 local WORK = "/private/tmp/sku-live-tmux/work"
 
@@ -27,37 +27,48 @@ end
 -- ps -p for a pid that is gone: exit 1 and nothing on either stream.
 local GONE = { code = 1, stdout = "", stderr = "" }
 
----The route of the `ps` calls: `args` answers `ps -o args=` (the script of an interpreter), `ucomm` answers
----`ps -o ucomm=` (the foreground check of a matched pid). Each is one answer for every pid, or a table pid -> answer
----(a pid without one is gone); nil makes that call fail the case.
+---The foreground check's answer for any pid that leads the foreground group of `tty`: ps prints the pid as the tpgid.
+---@param tty string
+---@return fun(pid: integer): string
+local function leads(tty)
+  return function(pid)
+    return ("%d %s\n"):format(pid, tty)
+  end
+end
+
+---The route of the `ps` calls: `args` answers `ps -o args=` (the script of an interpreter), `term` answers
+---`ps -o tpgid= -o tty=` (the foreground check of a matched pid). Each is one answer for every pid, a function of the pid
+---(see `leads`), or a table pid -> answer (a pid without one is gone); nil makes that call fail the case.
 ---@param args? string|table
----@param ucomm? string|table
+---@param term? string|table
 ---@return fun(n: integer, argv: string[]): string|table
-local function ps_answers(args, ucomm)
+local function ps_answers(args, term)
   return function(_, argv)
-    local spec = vim.tbl_contains(argv, "ucomm=") and ucomm or args
-    if type(spec) == "table" and spec.code == nil then
+    local spec = vim.tbl_contains(argv, "tpgid=") and term or args
+    if type(spec) == "function" then
+      spec = spec(tonumber(argv[#argv]))
+    elseif type(spec) == "table" and spec.code == nil then
       spec = spec[tonumber(argv[#argv])] or GONE
     end
     return spec or { code = 97, stdout = "", stderr = "unexpected ps call" }
   end
 end
 
----The `ps -o ucomm=` call for `pid`.
+---The foreground check's `ps` call for `pid`.
 ---@param pid integer
 ---@return string[]
-local function ucomm_call(pid)
-  return { "ps", "-o", "ucomm=", "-p", tostring(pid) }
+local function term_call(pid)
+  return { "ps", "-o", "tpgid=", "-o", "tty=", "-p", tostring(pid) }
 end
 
----The `display-message` answers of a send or submit: `command` answers `#{pane_current_command}` (the foreground check
----of send), `modes` answers `#{pane_in_mode}`.
----@param command string|table
+---The `display-message` answers of a send or submit: `tty` answers `#{pane_tty}` (the foreground check of send),
+---`modes` answers `#{pane_in_mode}`.
+---@param tty string|table
 ---@param modes string|table
 ---@return fun(n: integer, argv: string[]): string|table
-local function pane_answers(command, modes)
+local function pane_answers(tty, modes)
   return function(_, argv)
-    return argv[#argv] == "#{pane_current_command}" and command or modes
+    return argv[#argv] == "#{pane_tty}" and tty or modes
   end
 end
 
@@ -222,8 +233,8 @@ describe("tmux backend", function()
       setup({ socket = "/tmp/sku.sock" })
       rec = record({
         ["list-panes"] = fixture("list_panes_empty"),
-        ["display-message"] = pane_answers("claude\n", "0\n"),
-        ps = ps_answers(nil, "claude\n"),
+        ["display-message"] = pane_answers("/dev/ttys001\n", "0\n"),
+        ps = ps_answers(nil, "7 ttys001\n"),
         ["send-keys"] = "",
         ["load-buffer"] = "",
         ["paste-buffer"] = "",
@@ -276,13 +287,13 @@ describe("tmux backend", function()
       [58400] = { name = "zsh" },
     }
 
-    -- The foreground program of each pane's tool: its kernel short name, which list_panes.txt gives as
-    -- #{pane_current_command}. FG is for a case with one matched pane, whose foreground program is %1's.
-    local UCOMMS = ps_answers(nil, { [58101] = "claude\n", [58200] = "codex\n" })
-    local FG = ps_answers(nil, "claude\n")
+    -- Each matched tool leads the foreground group of its pane's terminal, which list_panes.txt gives as #{pane_tty}
+    -- (ps prints the terminal without /dev/). FG is for a case with one matched pane, %1, on ttys001.
+    local TERMS = ps_answers(nil, { [58101] = "58101 ttys001\n", [58200] = "58200 ttys002\n" })
+    local FG = ps_answers(nil, leads("ttys001"))
 
-    it("keeps live panes whose tree runs a tool: one list-panes call, one ucomm ps per match", function()
-      rec = record({ ["list-panes"] = fixture("list_panes"), ps = UCOMMS })
+    it("keeps live panes whose tree runs a tool: one list-panes call, one ps per match", function()
+      rec = record({ ["list-panes"] = fixture("list_panes"), ps = TERMS })
       use_procs(TREE)
       local list, err = tmux.list(tools.all())
       expect.equality(err, nil)
@@ -310,13 +321,13 @@ describe("tmux backend", function()
       })
       expect.equality(rec.argvs(), {
         { "tmux", "list-panes", "-a", "-F", LIST_FORMAT },
-        ucomm_call(58101),
-        ucomm_call(58200),
+        term_call(58101),
+        term_call(58200),
       })
     end)
 
     it("lists no pane for a tool that is not configured", function()
-      rec = record({ ["list-panes"] = fixture("list_panes"), ps = UCOMMS })
+      rec = record({ ["list-panes"] = fixture("list_panes"), ps = TERMS })
       use_procs(TREE)
       local list = tmux.list({ codex = tools.get("codex") })
       expect.equality(
@@ -394,7 +405,7 @@ describe("tmux backend", function()
     end)
 
     it("lists a pane of a linked window once, under its first session, and walks its tree once", function()
-      rec = record({ ["list-panes"] = fixture("list_panes_linked"), ps = UCOMMS })
+      rec = record({ ["list-panes"] = fixture("list_panes_linked"), ps = TERMS })
       local visits = use_procs(TREE)
       local list, err = tmux.list(tools.all())
       expect.equality(err, nil)
@@ -408,7 +419,7 @@ describe("tmux backend", function()
     end)
 
     it("never lists nvim's own pane or walks its tree, but lists the same id on another server", function()
-      rec = record({ ["list-panes"] = fixture("list_panes"), ps = UCOMMS })
+      rec = record({ ["list-panes"] = fixture("list_panes"), ps = TERMS })
       local visits = use_procs(TREE)
       vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%1"
       local list = tmux.list(tools.all())
@@ -422,7 +433,7 @@ describe("tmux backend", function()
       rec.restore()
       -- With tmux.socket on another server, $TMUX_PANE names a pane there: nvim is not inside, and %1 is a session.
       setup({ socket = "/tmp/other.sock" })
-      rec = record({ ["list-panes"] = fixture("list_panes"), ps = UCOMMS })
+      rec = record({ ["list-panes"] = fixture("list_panes"), ps = TERMS })
       list = tmux.list(tools.all())
       expect.equality(
         vim.tbl_map(function(s)
@@ -465,31 +476,35 @@ describe("tmux backend", function()
 
     it("fails when a matched pane has no working directory", function()
       -- The row is built here: a fixture line that ends in a tab cannot be written with the editing tools.
-      rec = record({ ["list-panes"] = "%1\t58100\tmain\t0\tclaude\t\n", ps = FG })
+      rec = record({ ["list-panes"] = "%1\t58100\tmain\t0\t/dev/ttys001\t\n", ps = FG })
       use_procs({ [58100] = { name = "claude" } })
       local list, err = tmux.list(tools.all())
       expect.equality({ list, err.id }, { nil, "backend_error" })
       expect.equality(err.msg:find("%1", 1, true) ~= nil, true)
     end)
 
-    -- A pane is kept only when the matched process is its foreground program: ps's ucomm of the matched pid equals
-    -- #{pane_current_command}. Panes %1 and %2 of the fixture sit at a shell, %3 runs node, %4 runs `claude`, a symlink to
-    -- the executable `2.1.322` (the plugin's name for it is `claude`, its ucomm `2.1.322`).
+    -- A pane is kept only when a matched process leads the foreground group of the pane's terminal: ps prints its pid
+    -- as the tpgid, and its tty is the pane's #{pane_tty} without /dev/. list_panes_foreground.txt gives %1, %2 and %4
+    -- macOS terminals (/dev/ttysNNN) and %3 a Linux one (/dev/pts/3).
     describe("foreground", function()
       local PANES = "list_panes_foreground"
 
-      it("does not list a tool that is suspended: the pane's foreground program is the shell", function()
-        rec = record({ ["list-panes"] = fixture(PANES), ps = ps_answers(nil, { [58101] = "claude\n" }) })
+      -- Seen live: a shell without job control (set +m; fish's job-control none) runs `tool &` in the shell's own
+      -- foreground group, so the tool belongs to that group but the shell leads it and reads the terminal, whatever the
+      -- job's stdin (/dev/null, or the terminal with <&2). A launcher that does not exec the tool (npx, a wrapper) gives
+      -- the same shape and is not supported. Only the group's leader is a tool, and no stdin is read.
+      it("does not list a tool the shell leads in front of: suspended, or run with & without job control", function()
+        rec = record({ ["list-panes"] = fixture(PANES), ps = ps_answers(nil, { [58101] = "58100 ttys001\n" }) })
         use_procs({ [58100] = { name = "bash", kids = { 58101 } }, [58101] = { name = "claude" } })
         local list, err = tmux.list(tools.all())
         expect.equality({ list, err }, { {} })
-        expect.equality(rec.argvs()[2], ucomm_call(58101))
+        expect.equality(rec.argvs(), { { "tmux", "list-panes", "-a", "-F", LIST_FORMAT }, term_call(58101) })
       end)
 
       it("does not list a tool that runs in the background, whatever the number of its processes", function()
         rec = record({
           ["list-panes"] = fixture(PANES),
-          ps = ps_answers(nil, { [58201] = "claude\n", [58202] = "claude\n" }),
+          ps = ps_answers(nil, { [58201] = "58203 ttys002\n", [58202] = "58203 ttys002\n" }),
         })
         use_procs({
           [58200] = { name = "bash", kids = { 58201, 58202 } },
@@ -498,21 +513,84 @@ describe("tmux backend", function()
         })
         local list, err = tmux.list(tools.all())
         expect.equality({ list, err }, { {} })
-        expect.equality(#rec.calls, 2)
+        -- One ps per matched process, as neither is in front.
+        expect.equality(rec.argvs(), {
+          { "tmux", "list-panes", "-a", "-F", LIST_FORMAT },
+          term_call(58201),
+          term_call(58202),
+        })
       end)
 
-      it("lists a tool started through a symlink: ucomm is compared with ucomm, not with the name", function()
-        rec = record({ ["list-panes"] = fixture(PANES), ps = ps_answers(nil, { [58400] = "2.1.322\n" }) })
-        use_procs({ [58400] = { name = "claude" } })
+      it("passes over a suspended copy and lists the copy started after it, which is in front", function()
+        rec = record({
+          ["list-panes"] = fixture(PANES),
+          ps = ps_answers(nil, { [58101] = "58102 ttys001\n", [58102] = "58102 ttys001\n" }),
+        })
+        use_procs({
+          [58100] = { name = "bash", kids = { 58101, 58102 } },
+          [58101] = { name = "claude" },
+          [58102] = { name = "claude" },
+        })
         local list, err = tmux.list(tools.all())
         expect.equality(err, nil)
         expect.equality(
           vim.tbl_map(function(s)
-            return { s.id, s.tool, s.pid, s.proc_name }
+            return { s.id, s.pid }
           end, list),
-          { { "tmux:%4", "claude", 58400, "claude" } }
+          { { "tmux:%1", 58102 } }
         )
-        expect.equality(rec.argvs()[2], ucomm_call(58400))
+        expect.equality(#rec.calls, 3)
+      end)
+
+      it("does not list a tool in front of another terminal inside the pane (script, another :terminal)", function()
+        rec = record({ ["list-panes"] = fixture(PANES), ps = ps_answers(nil, { [58101] = "58101 ttys009\n" }) })
+        use_procs({ [58100] = { name = "script", kids = { 58101 } }, [58101] = { name = "claude" } })
+        expect.equality({ tmux.list(tools.all()) }, { {} })
+      end)
+
+      it("does not list a process with no terminal", function()
+        for _, answer in ipairs({ "0 ??\n", "-1 ?\n" }) do
+          rec = record({ ["list-panes"] = fixture(PANES), ps = ps_answers(nil, { [58101] = answer }) })
+          use_procs({ [58100] = { name = "bash", kids = { 58101 } }, [58101] = { name = "claude" } })
+          expect.equality({ tmux.list(tools.all()) }, { {} })
+          rec.restore()
+        end
+        rec = nil
+      end)
+
+      it("lists a tool on a Linux terminal: ps prints pts/3 for the pane's /dev/pts/3", function()
+        rec = record({ ["list-panes"] = fixture(PANES), ps = ps_answers(nil, { [58300] = "  58300 pts/3\n" }) })
+        use_procs({ [58300] = { name = "claude" } })
+        local list, err = tmux.list(tools.all())
+        expect.equality(err, nil)
+        expect.equality(
+          vim.tbl_map(function(s)
+            return s.id
+          end, list),
+          { "tmux:%3" }
+        )
+      end)
+
+      -- Seen live: tmux names a pane's program after argv[0] of the group leader on Linux and after the kernel's
+      -- 15-byte name on macOS, while ps's short name is 15 bytes on Linux and 16 on macOS. No name is compared, so a
+      -- long program name, one set by exec -a and a process title with a space are all listed.
+      it("lists a tool whatever its program name: long, set by exec -a, or a process title with a space", function()
+        for _, name in ipairs({ "averyverylongtoolname", "foo", "titled tool" }) do
+          fake.reset({ named = { cmd = fake.INSTALLED, is_proc = "^" .. name .. "$" } }, { tmux = { enabled = false } })
+          rec = record({ ["list-panes"] = fixture(PANES), ps = ps_answers(nil, { [58400] = "58400 ttys004\n" }) })
+          use_procs({ [58400] = { name = name } })
+          local list, err = tmux.list(tools.all())
+          expect.equality(err, nil)
+          expect.equality(
+            vim.tbl_map(function(s)
+              return { s.id, s.tool, s.proc_name }
+            end, list),
+            { { "tmux:%4", "named", name } }
+          )
+          expect.equality(rec.argvs(), { { "tmux", "list-panes", "-a", "-F", LIST_FORMAT }, term_call(58400) })
+          rec.restore()
+        end
+        rec = nil
       end)
 
       it("drops a pane whose pid vanished before the check, and fails on any other ps failure", function()
@@ -554,11 +632,11 @@ describe("tmux backend", function()
     end)
 
     ---The `args=` answer per pid, or one answer for every pid (see ps_answers). The foreground check always passes:
-    ---these cases are about reading the script, and %1's foreground program is `claude`.
+    ---these cases are about reading the script, and %1's tool leads the foreground group of ttys001.
     ---@param lines string|table<integer, string|table>
     ---@return fun(n: integer, argv: string[]): table|string
     local function ps_route(lines)
-      return ps_answers(lines, "claude\n")
+      return ps_answers(lines, leads("ttys001"))
     end
 
     ---The pane %1 (pid 58100) runs `proc`, whose command line is `line`. Returns the tool found, if any.
@@ -619,10 +697,10 @@ describe("tmux backend", function()
       expect.equality(rec.argvs()[2], PS)
     end)
 
-    it("lists a node-hosted tool in the foreground: the pane's command and the pid's ucomm are both node", function()
+    it("lists a node-hosted tool in the foreground: one ps for its script, one for its terminal", function()
       rec = record({
         ["list-panes"] = fixture("list_panes_foreground"),
-        ps = ps_answers("node /x/bin/gemini\n", { [58300] = "node\n" }),
+        ps = ps_answers("node /x/bin/gemini\n", { [58300] = "58300 pts/3\n" }),
       })
       use_procs({ [58300] = { name = "node" } })
       local list, err = tmux.list(tools.all())
@@ -633,7 +711,7 @@ describe("tmux backend", function()
         end, list),
         { { "tmux:%3", "gemini", 58300, "node" } }
       )
-      expect.equality(rec.argvs()[3], ucomm_call(58300))
+      expect.equality(rec.argvs()[3], term_call(58300))
     end)
 
     it("keeps a session whose liveness is the interpreter's process name, as registry.is_running reads it", function()
@@ -881,19 +959,19 @@ describe("tmux backend", function()
       expect.equality(session.id, "tmux:%5")
     end)
 
-    it("passes a one-element command shell-escaped, because tmux runs it through sh -c", function()
+    it("passes a one-element command shell-escaped after exec, because tmux runs it through the shell's -c", function()
       rec = record({ ["split-window"] = SPLIT })
       tmux.start(vim.tbl_extend("force", tools.get("claude"), { cmd = { "/opt/my tools/cl'aude" } }), {
         cwd = "/w",
         env = {},
       })
       local argv = rec.argvs()[1]
-      expect.equality(vim.list_slice(argv, #argv - 1), { "--", "'/opt/my tools/cl'\\''aude'" })
+      expect.equality(vim.list_slice(argv, #argv - 1), { "--", "exec '/opt/my tools/cl'\\''aude'" })
       rec.restore()
       rec = record({ ["split-window"] = SPLIT })
       tmux.start(vim.tbl_extend("force", tools.get("claude"), { cmd = { "claude" } }), { cwd = "/w", env = {} })
       argv = rec.argvs()[1]
-      expect.equality(vim.list_slice(argv, #argv - 1), { "--", "'claude'" })
+      expect.equality(vim.list_slice(argv, #argv - 1), { "--", "exec 'claude'" })
       expect.equality(vim.tbl_contains(argv, "-e"), false)
     end)
 
@@ -972,9 +1050,9 @@ describe("tmux backend", function()
   end)
 
   describe("send", function()
-    -- The tool (pid 7) runs in the foreground of pane %2: the pane's command and the pid's ucomm are both claude.
+    -- The tool (pid 7) leads the foreground group of pane %2's terminal, /dev/ttys002.
     local SESSION = { pane = "%2", pid = 7 }
-    local FOREGROUND = "#{pane_current_command}"
+    local FOREGROUND = "#{pane_tty}"
 
     ---The routes of a send whose tool is in the foreground; `modes` answers `#{pane_in_mode}`.
     ---@param modes string|table
@@ -983,7 +1061,7 @@ describe("tmux backend", function()
     local function routes_of(modes, more)
       return vim.tbl_extend(
         "error",
-        { ["display-message"] = pane_answers("claude\n", modes), ps = ps_answers(nil, "claude\n") },
+        { ["display-message"] = pane_answers("/dev/ttys002\n", modes), ps = ps_answers(nil, "7 ttys002\n") },
         more or {}
       )
     end
@@ -1005,7 +1083,7 @@ describe("tmux backend", function()
         local buffer = argvs[4][4]
         expect.equality(buffer:match("^sku%-%d+%-%d+$") ~= nil, true)
         expect.equality(argvs[1], { "tmux", "display-message", "-p", "-t", "%2", FOREGROUND })
-        expect.equality(argvs[2], ucomm_call(7))
+        expect.equality(argvs[2], term_call(7))
         expect.equality(argvs[3], { "tmux", "display-message", "-p", "-t", "%2", "#{pane_in_mode}" })
         expect.equality(argvs[4], { "tmux", "load-buffer", "-b", buffer, "-" })
         expect.equality(argvs[5], { "tmux", "paste-buffer", "-b", buffer, "-d", "-r", "-S", "-t", "%2" })
@@ -1090,18 +1168,23 @@ describe("tmux backend", function()
         expect.equality(keys(), { "display-message", "ps" })
       end
 
-      it("refuses a tool that was suspended or sent to the background, naming the pane and both names", function()
-        rec = record({ ["display-message"] = pane_answers("bash\n", "0\n"), ps = ps_answers(nil, "claude\n") })
-        local res, err = tmux.send({ pane = "%3", pid = 7 }, "rm -rf build/\n")
-        expect.equality({ res, err.id }, { nil, "backend_error" })
-        for _, token in ipairs({ "%3", "bash", "claude" }) do
-          expect.equality(err.msg:find(token, 1, true) ~= nil, true)
+      it("refuses a tool that was suspended or sent to the background, or runs on another terminal", function()
+        for _, answer in ipairs({ "6 ttys003\n", "7 ttys009\n" }) do
+          rec = record({ ["display-message"] = pane_answers("/dev/ttys003\n", "0\n"), ps = ps_answers(nil, answer) })
+          local res, err = tmux.send({ pane = "%3", pid = 7 }, "rm -rf build/\n")
+          expect.equality({ res, err.id, err.msg }, {
+            nil,
+            "backend_error",
+            "tmux pane %3: the tool (pid 7) is not the foreground program of /dev/ttys003",
+          })
+          expect_nothing_sent()
+          rec.restore()
         end
-        expect_nothing_sent()
+        rec = nil
       end)
 
       it("refuses a tool whose process is gone", function()
-        rec = record({ ["display-message"] = pane_answers("claude\n", "0\n"), ps = ps_answers(nil, GONE) })
+        rec = record({ ["display-message"] = pane_answers("/dev/ttys003\n", "0\n"), ps = ps_answers(nil, GONE) })
         local res, err = tmux.send({ pane = "%3", pid = 7 }, "x")
         expect.equality({ res, err.id }, { nil, "backend_error" })
         expect.equality(err.msg:find("%3", 1, true) ~= nil, true)
@@ -1110,7 +1193,7 @@ describe("tmux backend", function()
 
       it("returns the error of a failing ps, and sends nothing", function()
         rec = record({
-          ["display-message"] = pane_answers("claude\n", "0\n"),
+          ["display-message"] = pane_answers("/dev/ttys003\n", "0\n"),
           ps = ps_answers(nil, { code = 3, stdout = "claude\n", stderr = "ps: boom\n" }),
         })
         local res, err = tmux.send({ pane = "%3", pid = 7 }, "x")

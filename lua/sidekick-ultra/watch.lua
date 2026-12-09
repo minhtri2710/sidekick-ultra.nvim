@@ -52,6 +52,7 @@ local function sync()
       state.handles[dir] = nil
     end
   end
+  local started = false
   for dir in pairs(dirs) do
     if not state.handles[dir] then
       local handle = vim.uv.new_fs_event()
@@ -65,10 +66,15 @@ local function sync()
           == 0
       then
         state.handles[dir] = handle
+        started = true
       elseif handle then
         handle:close()
       end
     end
+  end
+  -- A file can change before its directory is watched; no event reports that change.
+  if started then
+    state.checktime()
   end
 end
 
