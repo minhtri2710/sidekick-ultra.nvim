@@ -458,10 +458,13 @@ say tmux new-session main
 PANE_A=$(tm new-session -d -s main -x 200 -y 50 -c "$R/work" -P -F '#{pane_id}' /bin/sh)
 tm set-option -g default-command /bin/sh
 PANE_C=$(tm split-window -d -h -t "$PANE_A" -c "$R/work" -P -F '#{pane_id}')
-PANE_B=$(tm new-session -d -s other -x 200 -y 50 -c "$R/work" -P -F '#{pane_id}' "$R/bin/codex")
+# A one-word pane command runs through the default shell's -c; dash (Linux's /bin/sh) forks a bare word and waits, so the
+# stub would not lead the pane's foreground group. `exec <path>` makes it the pane's own process on every sh, the form
+# the plugin's start sends.
+PANE_B=$(tm new-session -d -s other -x 200 -y 50 -c "$R/work" -P -F '#{pane_id}' "exec $R/bin/codex")
 # The script stubs (D9) are the own process of one window each in session other.
-PANE_G=$(tm new-window -d -t other: -c "$R/work" -P -F '#{pane_id}' "$R/bin/gemini")
-PANE_Q=$(tm new-window -d -t other: -c "$R/work" -P -F '#{pane_id}' "$R/bin/qwen")
+PANE_G=$(tm new-window -d -t other: -c "$R/work" -P -F '#{pane_id}' "exec $R/bin/gemini")
+PANE_Q=$(tm new-window -d -t other: -c "$R/work" -P -F '#{pane_id}' "exec $R/bin/qwen")
 for id in "$PANE_A" "$PANE_B" "$PANE_C" "$PANE_G" "$PANE_Q"; do
   case "$id" in %[0-9]*) ;; *) die "could not read a pane id from tmux: '$id'" ;; esac
 done
