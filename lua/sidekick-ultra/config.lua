@@ -2,7 +2,7 @@
 ---@field tools table<string, sidekick_ultra.ToolConfig|false>
 ---@field prompts table<string, sidekick_ultra.Prompt|false>
 ---@field context table<string, sidekick_ultra.Source>
----@field watch boolean reload files the agent edits while a session is attached
+---@field watch boolean reload files the agent edits: react to changes while a session is attached
 ---@field keys { prefix: string }|false default keymaps under `prefix`, or false for none
 ---@field [string] any a backend's section (`backends/init.lua` lists the backends and their options)
 

@@ -27,7 +27,8 @@ or call `require("sidekick-ultra").setup({})` yourself. `setup()` validates the 
 
 ```lua
 {
-  -- Reload files the agent edits while a session is attached.
+  -- Reload files the agent edits: react to changes while a session is attached.
+  -- The open files' directories stay watched after a detach, until their buffers close.
   watch = true,
   -- Default keymaps under `prefix` (see Keymaps); `false` defines none.
   keys = { prefix = "<leader>a" },
