@@ -114,28 +114,42 @@ local function fake_procs(procs)
   end, visits
 end
 
----Replace vim.wait for the rest of the case with one that takes no time: it asks the condition at most `polls` times
----and then ends as the real one does at its bound (false, -1). Each call is recorded as { ms, fast_only, conditions
----asked }.
----@param polls integer
----@return table[] calls
-local function fake_wait(polls)
-  local orig, calls = vim.wait, {}
-  vim.wait = function(ms, cond, _, fast_only)
-    local call = { ms, fast_only, 0 }
-    table.insert(calls, call)
-    for _ = 1, polls do
-      call[3] = call[3] + 1
-      if cond() then
-        return true, nil
-      end
+---Replace the clock (vim.uv.hrtime) and vim.wait for the rest of the case: the clock moves only by start's sleeps (a
+---wait with no condition), so a start that waits to its bound takes no real time. A wait with a condition runs the real
+---one. Each sleep is recorded as { ms, fast_only }; the `interrupt_at`-th sleep ends as a user's interrupt does.
+---@param interrupt_at? integer
+---@return table[] sleeps
+local function fake_clock(interrupt_at)
+  local orig_wait, orig_hrtime, clock, sleeps = vim.wait, vim.uv.hrtime, 0, {}
+  vim.uv.hrtime = function()
+    return clock * 1e6
+  end
+  vim.wait = function(ms, cond, interval, fast_only)
+    if cond then
+      return orig_wait(ms, cond, interval, fast_only)
     end
+    table.insert(sleeps, { ms, fast_only })
+    if #sleeps == interrupt_at then
+      return false, -2
+    end
+    clock = clock + ms
     return false, -1
   end
   MiniTest.finally(function()
-    vim.wait = orig
+    vim.wait, vim.uv.hrtime = orig_wait, orig_hrtime
   end)
-  return calls
+  return sleeps
+end
+
+---`n` of start's sleeps: 50 ms each, during which only fast events run.
+---@param n integer
+---@return table[]
+local function steps(n)
+  local list = {}
+  for i = 1, n do
+    list[i] = { 50, true }
+  end
+  return list
 end
 
 describe("tmux backend", function()
@@ -856,7 +870,7 @@ describe("tmux backend", function()
 
       it("does not stop start, which asks again and records the tool once its script shows", function()
         vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
-        fake_wait(5)
+        local sleeps = fake_clock()
         rec = record({
           ["split-window"] = fixture("split_window"),
           ps = function(n)
@@ -866,7 +880,7 @@ describe("tmux backend", function()
         use_procs({ [58500] = { name = "node" } })
         local session, err = tmux.start(tools.get("gemini"), { cwd = "/w", env = {} })
         expect.equality(err, nil)
-        expect.equality({ session.pid, session.proc_name, #rec.calls }, { 58500, "node", 3 })
+        expect.equality({ session.pid, session.proc_name, #rec.calls, sleeps }, { 58500, "node", 3, steps(1) })
       end)
     end)
 
@@ -884,7 +898,7 @@ describe("tmux backend", function()
 
     it("start fails at its bound, naming the pane left open, while the root's script is not the tool", function()
       vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
-      local waits = fake_wait(3)
+      local sleeps = fake_clock()
       rec = record({ ["split-window"] = fixture("split_window"), ps = ps_route({ [58500] = "node /x/bin/other\n" }) })
       use_procs({ [58500] = { name = "node" } })
       local session, err = tmux.start(tools.get("gemini"), { cwd = "/w", env = {} })
@@ -895,7 +909,7 @@ describe("tmux backend", function()
           exec.DEFAULT_TIMEOUT_MS
         ),
       })
-      expect.equality(waits, { { exec.DEFAULT_TIMEOUT_MS, true, 3 } })
+      expect.equality(sleeps, steps(exec.DEFAULT_TIMEOUT_MS / 50))
     end)
 
     describe("a failing ps", function()
@@ -931,7 +945,7 @@ describe("tmux backend", function()
 
       it("stops start at once and names the pane left open", function()
         vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
-        fake_wait(5)
+        local sleeps = fake_clock()
         rec = record({
           ["split-window"] = fixture("split_window"),
           ps = { code = 2, stdout = "node " .. SECRET .. "\n", stderr = "boom\n" },
@@ -942,7 +956,7 @@ describe("tmux backend", function()
         expect.equality(err.id, "backend_error")
         expect.equality(err.msg:find("; pane %5 was left open", 1, true) ~= nil, true)
         expect.equality(vim.inspect(err):find(SECRET, 1, true), nil)
-        expect.equality(#rec.calls, 2)
+        expect.equality({ #rec.calls, sleeps }, { 2, {} })
       end)
     end)
 
@@ -967,7 +981,7 @@ describe("tmux backend", function()
 
       it("reach no session and no error of start, which starts only the tool", function()
         vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
-        fake_wait(2)
+        fake_clock()
         for _, case in ipairs(LINES) do
           rec = record({ ["split-window"] = fixture("split_window"), ps = case[1] .. "\n" })
           use_procs({ [58500] = { name = case[1]:match("^%S+") } })
@@ -1095,17 +1109,18 @@ describe("tmux backend", function()
     -- #! script's interpreter, then the tool (seen live on Linux: dash, sh, then the tool, in the same pid). Here the
     -- root moves one stage on at each read of its name, as a root mid-chain does between reads.
     it("waits until the root has exec'd the tool and records the tool, which runs at once", function()
-      local waits = fake_wait(5)
+      local sleeps = fake_clock()
       rec = record({ ["split-window"] = SPLIT })
       use_procs({ [58500] = { name = { "dash", "sh", "claude" } } })
       local session = tmux.start(tools.get("claude"), { cwd = "/w", env = {} })
       registry.register(tmux)
       expect.equality({ session.pid, session.proc_name, registry.is_running(session) }, { 58500, "claude", true })
-      expect.equality(waits, { { exec.DEFAULT_TIMEOUT_MS, true, 2 } })
+      -- Each poll reads the root's name twice (the walk, then the liveness read): dash and sh, one sleep, then claude.
+      expect.equality(sleeps, steps(1))
     end)
 
     it("fails at its bound, naming the pane left open, while only another tool runs", function()
-      local waits = fake_wait(3)
+      local sleeps = fake_clock()
       rec = record({ ["split-window"] = SPLIT })
       -- A codex below the shell is not this claude session: only the started tool counts.
       use_procs({ [58500] = { name = "zsh", kids = { 58501 } }, [58501] = { name = "codex" } })
@@ -1116,7 +1131,7 @@ describe("tmux backend", function()
           exec.DEFAULT_TIMEOUT_MS
         ),
       })
-      expect.equality(waits, { { exec.DEFAULT_TIMEOUT_MS, true, 3 } })
+      expect.equality(sleeps, steps(exec.DEFAULT_TIMEOUT_MS / 50))
     end)
 
     it("returns the tmux error and creates nothing else when split-window fails", function()
@@ -1143,14 +1158,7 @@ describe("tmux backend", function()
     end)
 
     it("says the wait was interrupted, naming the pane left open, when the user interrupts it", function()
-      local orig = vim.wait
-      vim.wait = function(_, cond)
-        cond()
-        return false, -2
-      end
-      MiniTest.finally(function()
-        vim.wait = orig
-      end)
+      fake_clock(2)
       rec = record({ ["split-window"] = SPLIT })
       use_procs({ [58500] = { name = "sh" } })
       local session, err = tmux.start(tools.get("claude"), { cwd = "/w", env = {} })
@@ -1161,13 +1169,13 @@ describe("tmux backend", function()
     end)
 
     it("fails at once, naming the pane left open, when its process is not visible to this nvim", function()
-      local waits = fake_wait(5)
+      local sleeps = fake_clock()
       rec = record({ ["split-window"] = SPLIT })
       use_procs({})
       local session, err = tmux.start(tools.get("claude"), { cwd = "/w", env = {} })
       expect.equality({ session, err.id }, { nil, "backend_error" })
       expect.equality(err.msg, "pane %5 is not visible to this nvim; pane %5 was left open")
-      expect.equality(waits, { { exec.DEFAULT_TIMEOUT_MS, true, 1 } })
+      expect.equality(sleeps, {})
     end)
   end)
 
