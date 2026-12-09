@@ -808,6 +808,26 @@ describe("zellij backend", function()
       expect.equality(clock >= WAIT_MS and clock < WAIT_MS + 1, true)
     end)
 
+    -- Only the step that reaches the deadline is cut short. Rounding a step down (floor, or to nearest for a leftover
+    -- under half a ms) leaves a fraction of a ms before the deadline, so one more poll and a 1 ms sleep follow it. Each
+    -- answer here costs 0.125 ms (exact in binary): the step before the deadline has 31.875 ms left.
+    it("cuts only the last sleep short of the schedule, with no extra poll right before the deadline", function()
+      local r = routes(" /bin/sh")
+      r[PANES_A] = timed({ with_command("node script.js") }, 0.125)
+      rec = record(r)
+      local session, err = start()
+      expect.equality(session, nil)
+      bound_error_names_everything(err)
+      local schedule = helper.start_sleeps(#waits)
+      local cut = {}
+      for i, ms in ipairs(waits) do
+        if ms ~= schedule[i] then
+          table.insert(cut, { i, ms })
+        end
+      end
+      expect.equality(cut, { { #waits, 32 } })
+    end)
+
     -- The clock can pass the deadline between the check and the sleep (a GC pause, a descheduled process): the time
     -- left is then below 0, and vim.wait raises on a negative timeout. Here the first clock read after a late poll (the
     -- deadline check) still sees time left, and the next (the sleep's) sees the deadline 1.5 ms gone.
