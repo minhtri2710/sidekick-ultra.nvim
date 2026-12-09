@@ -100,6 +100,18 @@ local function fs_event_handles()
   return n
 end
 
+---The open timer handles in the loop.
+---@return table<uv.uv_timer_t, true>
+local function open_timers()
+  local timers = {}
+  vim.uv.walk(function(handle)
+    if handle:get_type() == "timer" and not handle:is_closing() then
+      timers[handle] = true
+    end
+  end)
+  return timers
+end
+
 describe("watch", function()
   local dir_a, dir_b, file_a, file_b
 
@@ -234,6 +246,41 @@ describe("watch", function()
     flush()
     expect.equality(fs_event_handles(), base + 1)
     expect.equality(reloads(file_a, "again"), true)
+  end)
+
+  it("ignores a file event that reaches it after the last detach", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    local callbacks = vim.tbl_map(function(watcher)
+      return watcher.callback
+    end, vim.tbl_values(started))
+    expect.equality(#callbacks, 1)
+    registry.detach("herdr:claude1")
+    flush()
+    -- stop() closed the handle, and libuv runs no callback of a closed handle; this delivers to it anyway. stop() left
+    -- no checktime behind, so the callback must drop the event rather than call one.
+    expect.no_error(callbacks[1], nil, vim.fs.basename(file_a), { change = true })
+  end)
+
+  it("stops and closes its debounce timers on the last detach", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    -- Run the watcher's own attach subscription now, not the scheduled event: no other code runs between the two
+    -- walks, so the timers that appear are the ones start() made.
+    local before = open_timers()
+    vim.api.nvim_exec_autocmds("User", { group = "sidekick-ultra-watch-sessions", pattern = registry.ATTACH })
+    local made = vim.tbl_filter(function(timer)
+      return not before[timer]
+    end, vim.tbl_keys(open_timers()))
+    expect.equality(#made > 0, true)
+    flush()
+    registry.detach("herdr:claude1")
+    flush()
+    local still_open = open_timers()
+    for _, timer in ipairs(made) do
+      expect.equality(still_open[timer], nil)
+    end
   end)
 
   it("leaves no buffer autocommands behind after the last detach", function()
