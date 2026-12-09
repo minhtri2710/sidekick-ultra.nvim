@@ -34,6 +34,20 @@ copy mode is left first; `select-window -t %N ; select-pane -t %N` makes %N acti
 that pane's server; a node and a python script stub, each the own process of a pane, are found by their script name
 (live run of 2026-12-08). tmux 3.7 is the floor (README, the health warning).
 
+The working-directory fallback, seen live on 2026-12-09 (tests/live/tmux_foreground.sh, row startpath, tmux 3.8 on
+macOS and on Linux): tmux reads #{pane_current_path} from the pane terminal's foreground group (osdep_get_cwd: on macOS
+proc_pidinfo PROC_PIDVNODEPATHINFO of that pid, on Linux readlink of /proc/<pgrp>/cwd, then /proc/<sid>/cwd) and prints
+it empty when that read fails. A deleted or chmod 000 directory still has a path (on Linux suffixed " (deleted)"), and
+a pane under remain-on-exit is dead, so neither is a session. The row makes the read fail for a live program: on macOS
+its directory is on a disk image that is then force-detached; on Linux it makes itself non-dumpable (prctl
+PR_SET_DUMPABLE 0, run without CAP_SYS_PTRACE). The pane was started with -c $R/startdir:
+    OBSERVE startpath #{pane_current_path} | #{pane_start_path} = "[] | [/tmp/sku-live-tmux-fg/startdir]"
+    PASS tmux prints no current path for the startpath pane
+    OBSERVE startpath session cwd = "/tmp/sku-live-tmux-fg/startdir"
+    PASS the startpath session's cwd is the pane's start path
+With the list field cut to #{pane_current_path}, the same run fails on both platforms: list() refuses the empty field,
+so no pane of the server is a session.
+
 Malformed on purpose: list_panes_bad_fields.txt, list_panes_bad_id.txt, list_panes_bad_pid.txt,
 list_panes_tab_in_path.txt (a path holding a tab), list_panes_empty.txt.
 
@@ -47,6 +61,4 @@ Still unverified:
   cleanup after a failed paste
                             deleting the buffer after a failed paste-buffer is covered by the spec only; a send to a
                             missing pane stops at the mode check before it.
-  the working-directory fallback
-                            `#{pane_start_path}` when pane_current_path is empty: the branch was never taken live.
   real AI CLIs              the live runs used stubs; the specs' ps answers for a real Claude Code are hand-written.
