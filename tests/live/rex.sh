@@ -824,10 +824,10 @@ check() { # name, then a command that succeeds when the check holds
   fi
 }
 # A bare `got:` line is an empty line the stub read: with `send` pressing Enter, `submit` sends a second, empty one.
-no_empty_submit() { ! printf '%s\n' "$1" | grep -qx 'got:'; }
+no_empty_submit() { ! grep -qx 'got:' <<<"$1"; }
 log_has() { grep -qF -- "$1" "$ROOT/out/driver.log"; }
 log_lacks() { ! log_has "$1"; }
-screen_has() { printf '%s' "$1" | grep -qF -- "$2"; }
+screen_has() { grep -qF -- "$2" <<<"$1"; }
 # The text is typed but not submitted: it is on the screen and the stub has not echoed it back as `got: <text>`.
 # An empty capture fails the first half, so a failed capture cannot pass this.
 unsubmitted() { screen_has "$1" "$2" && ! screen_has "$1" "got: $2"; }

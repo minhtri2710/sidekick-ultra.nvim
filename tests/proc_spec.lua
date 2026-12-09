@@ -88,6 +88,123 @@ describe("proc", function()
       )
     end)
 
+    -- Inside execve a process has its new address space before its argv: cmdline reads empty while statm's size is
+    -- above 0 (seen live in every exec). A zombie, an exiting process and a kernel thread have no address space: statm
+    -- is all zeros. The kernel gives no event for an exec, so `name` waits on the files; vim.wait is replaced, so the
+    -- exec ends (or the process exits) exactly when the wait first asks, and records whether the condition then ended
+    -- it: a condition that misses the end would make the real wait run to its bound and block nvim.
+    it("on Linux, is the program's name once an exec in progress ends; nil at once without an address space", function()
+      exec.LINUX = true
+      local orig_dir, orig_wait = proc.PROC_DIR, vim.wait
+      proc.PROC_DIR = vim.fn.tempname()
+      MiniTest.finally(function()
+        vim.wait = orig_wait
+        vim.fn.delete(proc.PROC_DIR, "rf")
+        proc.PROC_DIR = orig_dir
+      end)
+      local pid = 2000000000
+      local function put(file, text)
+        vim.fn.mkdir(("%s/%d"):format(proc.PROC_DIR, pid), "p")
+        local handle = assert(io.open(("%s/%d/%s"):format(proc.PROC_DIR, pid, file), "wb"))
+        handle:write(text)
+        handle:close()
+      end
+      local waits, ends = {}, nil
+      vim.wait = function(ms, cond, _, fast_only)
+        ends()
+        local ended = cond()
+        table.insert(waits, { ms, fast_only, ended })
+        return ended
+      end
+      local IN_EXEC, NO_MM = "1 0 0 0 0 1 0\n", "0 0 0 0 0 0 0\n"
+
+      put("cmdline", "")
+      put("statm", IN_EXEC)
+      ends = function()
+        put("cmdline", "/x/bin/plainstub\0/x/loop.sh\0")
+        put("statm", "1390 735 678 367 0 444 0\n")
+      end
+      expect.equality({ proc.name(pid), waits }, { "plainstub", { { exec.DEFAULT_TIMEOUT_MS, true, true } } })
+
+      -- The exec failed: the process exits without a program, and the wait ends with no name.
+      put("cmdline", "")
+      put("statm", IN_EXEC)
+      waits = {}
+      ends = function()
+        put("statm", NO_MM)
+      end
+      expect.equality({ proc.name(pid), waits }, { nil, { { exec.DEFAULT_TIMEOUT_MS, true, true } } })
+
+      -- A zombie or a kernel thread: no wait.
+      waits = {}
+      expect.equality({ proc.name(pid), waits }, { nil, {} })
+    end)
+
+    -- proc.name can wait for an exec in progress (vim.wait), which a fast event forbids, so it refuses every call there,
+    -- on every path: a wrong caller fails each time, not only when it lands mid-exec. A real uv timer is the fast event.
+    it("refuses to run in a fast event (a libuv callback), and answers outside one", function()
+      local orig_dir = proc.PROC_DIR
+      proc.PROC_DIR = vim.fn.tempname()
+      local timer = assert(vim.uv.new_timer())
+      MiniTest.finally(function()
+        timer:stop()
+        timer:close()
+        vim.fn.delete(proc.PROC_DIR, "rf")
+        proc.PROC_DIR = orig_dir
+      end)
+      local in_exec, named = 2000000001, 2000000002
+      local function put(pid, file, text)
+        vim.fn.mkdir(("%s/%d"):format(proc.PROC_DIR, pid), "p")
+        local handle = assert(io.open(("%s/%d/%s"):format(proc.PROC_DIR, pid, file), "wb"))
+        handle:write(text)
+        handle:close()
+      end
+      put(in_exec, "cmdline", "")
+      put(in_exec, "statm", "1 0 0 0 0 1 0\n")
+      put(named, "cmdline", "/x/bin/plainstub\0--flag\0")
+      local own = vim.uv.os_getpid()
+      -- { exec.LINUX, pid }: mid-exec and named through PROC_DIR, then the host path off Linux with nvim's own pid.
+      local calls = { { true, in_exec }, { true, named }, { false, own } }
+
+      local outside = {}
+      for i = 2, 3 do
+        exec.LINUX = calls[i][1]
+        table.insert(outside, proc.name(calls[i][2]))
+      end
+      expect.equality(outside, { "plainstub", vim.api.nvim_get_proc(own).name })
+
+      local results
+      timer:start(0, 0, function()
+        local got = {}
+        for _, call in ipairs(calls) do
+          exec.LINUX = call[1]
+          local ok, err = pcall(proc.name, call[2])
+          table.insert(got, { ok = ok, err = tostring(err) })
+        end
+        results = got
+      end)
+      expect.equality(
+        vim.wait(1000, function()
+          return results ~= nil
+        end),
+        true
+      )
+      -- Each case with its error text, so a failure shows what every call did.
+      local function refused(res)
+        return {
+          ok = res.ok,
+          refused = res.err:find("proc.name", 1, true) ~= nil and res.err:find("fast event", 1, true) ~= nil,
+          err = res.err,
+        }
+      end
+      expect.equality(
+        vim.tbl_map(refused, results),
+        vim.tbl_map(function(res)
+          return { ok = false, refused = true, err = res.err }
+        end, results)
+      )
+    end)
+
     -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc. The program is a link to
     -- this nvim, which does not care what it is called (sleep can be a multicall binary that does). Unix only: Windows
     -- has no 15-byte name, and a symlink there needs a privilege, so the row is not registered there.
