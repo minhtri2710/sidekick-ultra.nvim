@@ -21,6 +21,14 @@
 #     `capture` (each with exit code and stderr), recorded pid and the plugin's liveness answer are printed before and
 #     after, with `before quit valid=` and, after quit, whether the block id is still in the session's `session.view`
 #     (`unknown` when that read failed).
+#   SCRIPT: three interpreter blocks in the agents session: a python script file ($ROOT/bin/pyagent, shebang
+#     /usr/bin/python3), `/usr/bin/python3 -c CODE` and `node -e CODE` (absolute node, SKU_NODE_BIN or the host's), each
+#     looping on stdin. For each, rex's `process` foreground fields name, argv0, path, invoked_path and script (or
+#     `script absent`) are printed; the driver logs every name the backend tests for a tool (an is_proc spy that answers
+#     no) and every `ps` call it makes, by pid. The checks: each block runs its interpreter (its banner showed, the
+#     `process` read exited 0 and its foreground is python or node with a pid), discovery finds the script file as tool
+#     pyagent, and for the -c and -e blocks the backend ran `ps` on that foreground pid (exit 0) and listed neither. The
+#     negatives fail, never pass, when their block is not running its interpreter.
 #   TB: rediscovery of a two-block layer, in a session of its own: a shell block with the claude stub typed into it and
 #     the codex stub split to its right. Discover and attach both, then restart claude in the same block (`quit`, only
 #     while the block's foreground is the recorded stub, then the stub again), close the codex block, and split a new
@@ -92,6 +100,9 @@ if [ -n "${SKU_REX_SHA256:-}" ] && [ "$SKU_REX_SHA256" != "$REX_SHA" ]; then
   exit 1
 fi
 NVIM=$(command -v nvim) || { echo "refusing: nvim not found" >&2; exit 1; }
+NODE=${SKU_NODE_BIN:-$(command -v node || true)}
+[ -n "$NODE" ] && [ -x "$NODE" ] || { echo "refusing: node not found (set SKU_NODE_BIN)" >&2; exit 1; }
+[ -x /usr/bin/python3 ] || { echo "refusing: /usr/bin/python3 not executable" >&2; exit 1; }
 command -v jq >/dev/null || { echo "refusing: jq not found" >&2; exit 1; }
 
 # Preflight: the socket must lie under the root.
@@ -147,6 +158,21 @@ EOF
 # A line `quit` ends the stub with exit code 7. Only HL13 types it, and only into its own second codex block.
 make_stub claude
 make_stub codex
+# SCRIPT: a tool installed as a python script file, and the code that the -c and -e blocks run. Each prints a banner
+# and echoes every stdin line.
+cat >"$ROOT/bin/pyagent" <<'EOF'
+#!/usr/bin/python3
+import sys
+print("stub pyagent ready", flush=True)
+for line in sys.stdin:
+    print("got: " + line.rstrip("\n"), flush=True)
+EOF
+chmod 755 "$ROOT/bin/pyagent"
+PY_CODE='import sys
+print("stub pyc ready", flush=True)
+for line in sys.stdin:
+    print("got: " + line.rstrip(), flush=True)'
+NODE_CODE='console.log("stub nodee ready"); process.stdin.on("data", (d) => process.stdout.write("got: " + d))'
 
 # Refuse unless the stubs exist: claude and codex must be regular executable files, written above, at the absolute paths
 # $ROOT/bin/claude and $ROOT/bin/codex. rex runs block commands through the user's login shell, which gets the ISO_ENV
@@ -234,6 +260,49 @@ AGENTS_SID=$(printf '%s' "$created" | jq -er '.session_id')
 CLAUDE_BLOCK=$(printf '%s' "$created" | jq -er '.initial_windows[0].block_ids[0]')
 created=$(rexc window new -s "$AGENTS_SID" codex -c "$ROOT/work" --focus=false --json -- "$ROOT/bin/codex")
 CODEX_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" pyagent -c "$ROOT/work" --focus=false --json -- "$ROOT/bin/pyagent")
+PY_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" pyc -c "$ROOT/work" --focus=false --json -- /usr/bin/python3 -c "$PY_CODE")
+PYC_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" nodee -c "$ROOT/work" --focus=false --json -- "$NODE" -e "$NODE_CODE")
+NODEE_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+
+# SCRIPT: wait until each interpreter block shows its banner, then print what rex reports for its foreground. The block
+# runs its interpreter only when the banner showed, the `process` read exited 0 and its foreground has a pid and a name
+# that matches <interpreter>; then that pid is written to out/fg-<label>, which the checks require. The loop bound is a
+# hang guard only: running out of it is a missing banner, not a pass.
+script_evidence() { # <label> <block> <banner> <interpreter: regex for the foreground name>
+  local screen='' banner=0 rc=0 fg=''
+  for _ in $(seq 1 40); do
+    screen=$(rexc capture -s "$AGENTS_SID" -b "$2" --trim 2>/dev/null || true)
+    case $screen in *"$3"*) banner=1 && break ;; esac
+    sleep 0.25
+  done
+  echo "EVIDENCE SCRIPT: $1 block $2 banner=$banner screen: $(printf '%s' "$screen" | tr '\n' '|')"
+  rexc block call -s "$AGENTS_SID" -b "$2" process >"$ROOT/out/process-$1.json" || rc=$?
+  echo "EVIDENCE SCRIPT: $1 process read exit $rc"
+  if [ "$rc" = 0 ]; then
+    fg=$(jq -r --arg re "$4" '.foreground | select(type == "object") | select((.pid | type) == "number")
+      | select((.name | type) == "string") | select(.name | test($re)) | .pid' "$ROOT/out/process-$1.json" || true)
+  fi
+  if [ "$banner" = 1 ] && [ -n "$fg" ]; then
+    echo "$fg" >"$ROOT/out/fg-$1"
+    echo "EVIDENCE SCRIPT: $1 runs its interpreter as pid $fg"
+  else
+    echo "EVIDENCE SCRIPT: $1 does not run its interpreter (banner=$banner, process read exit $rc, interpreter pid ${fg:-none})"
+  fi
+  jq -r --arg l "$1" '"EVIDENCE SCRIPT: \($l) foreground pid=\(.foreground.pid) name=\(.foreground.name | tojson)"
+    + " argv0=\(.foreground.argv0 | tojson) path=\(.foreground.path | tojson)"
+    + " invoked_path=\(.foreground.invoked_path | tojson) "
+    + (if (.foreground | type == "object") and (.foreground | has("script"))
+       then "script=\(.foreground.script | tojson)" else "script absent" end)
+    + "; keys=\(.foreground | keys? | join(","))"' "$ROOT/out/process-$1.json" ||
+    echo "EVIDENCE SCRIPT: $1 process read failed"
+}
+PY_NAME='^(python|Python|python3(\.[0-9]+)?)$'
+script_evidence pyagent "$PY_BLOCK" "stub pyagent ready" "$PY_NAME"
+script_evidence pyc "$PYC_BLOCK" "stub pyc ready" "$PY_NAME"
+script_evidence nodee "$NODEE_BLOCK" "stub nodee ready" '^node$'
 # Readiness: the driver discovers at once, so wait (up to 10 s) until each stub block's foreground is its stub, as rex
 # reports it (argv0), the way the server readiness probe waits above. Each block's last answer is printed.
 stub_ready() { # <block> <stub name>
@@ -524,7 +593,19 @@ local function main()
     tmux = { enabled = false },
     zellij = { enabled = false },
     rex = { bin = REX, server = SOCK },
-    tools = { claude = { cmd = { ROOT .. "/bin/claude" } }, codex = { cmd = { ROOT .. "/bin/codex" } } },
+    tools = {
+      claude = { cmd = { ROOT .. "/bin/claude" } },
+      codex = { cmd = { ROOT .. "/bin/codex" } },
+      pyagent = { cmd = { ROOT .. "/bin/pyagent" } },
+      -- SCRIPT: a spy, last in name order, that logs every name the backend tests for a tool and matches none.
+      zz_probe = {
+        cmd = { ROOT .. "/bin/zz_probe" },
+        is_proc = function(info)
+          log("EVIDENCE SCRIPT: tested pid=%s cmd=%s", tostring(info.pid), vim.inspect(info.cmd))
+          return false
+        end,
+      },
+    },
   })
   local registry = require("sidekick-ultra.registry")
   local rex = assert(registry.backend("rex"), "rex backend not registered")
@@ -535,6 +616,10 @@ local function main()
   local run = exec.run
   exec.run = function(argv, opts)
     local res, run_err = run(argv, opts)
+    if argv[1] == "ps" then
+      -- SCRIPT: the backend read a command line with ps (its output is not logged).
+      log("EVIDENCE SCRIPT: ps for pid %s: exit %s", tostring(argv[#argv]), res and tostring(res.code) or "error")
+    end
     if argv[5] == "split" then
       hl5("plugin start", argv[7], res and res.stdout or "") -- split -s SID
     end
@@ -746,6 +831,16 @@ screen_has() { printf '%s' "$1" | grep -qF -- "$2"; }
 # The text is typed but not submitted: it is on the screen and the stub has not echoed it back as `got: <text>`.
 # An empty capture fails the first half, so a failed capture cannot pass this.
 unsubmitted() { screen_has "$1" "$2" && ! screen_has "$1" "got: $2"; }
+# SCRIPT: script_evidence wrote the block's interpreter pid.
+runs_interpreter() { [ -s "$ROOT/out/fg-$1" ]; }
+# SCRIPT: discovery looked at the block and rejected it: the block runs its interpreter, the backend read that pid's
+# command line with ps (exit 0), and no discovered line names the block. A block that is not running its interpreter
+# fails this. (The is_proc spy is never asked about these pids: a -c or -e block gives only empty names.)
+rejected_after_ps() { # <label> <block>
+  local pid
+  pid=$(cat "$ROOT/out/fg-$1" 2>/dev/null) || return 1
+  [ -n "$pid" ] && log_has "EVIDENCE SCRIPT: ps for pid $pid: exit 0" && log_lacks "discovered rex:$2 "
+}
 # The window that holds the started block has another block focused, not this one. A missing view or block, and a
 # window with no focused block (null), fail.
 started_block_unfocused() {
@@ -757,6 +852,12 @@ started_block_unfocused() {
 check "inside() true in the nvim block" log_has "inside=true"
 check "discover lists the claude block" log_has "discovered rex:$CLAUDE_BLOCK tool=claude"
 check "discover lists the codex block" log_has "discovered rex:$CODEX_BLOCK tool=codex"
+check "the pyagent block is running its interpreter" runs_interpreter pyagent
+check "the pyc block is running its interpreter" runs_interpreter pyc
+check "the nodee block is running its interpreter" runs_interpreter nodee
+check "discover lists the python script file block as pyagent" log_has "discovered rex:$PY_BLOCK tool=pyagent"
+check "discover ran ps on the python -c block and did not list it" rejected_after_ps pyc "$PYC_BLOCK"
+check "discover ran ps on the node -e block and did not list it" rejected_after_ps nodee "$NODEE_BLOCK"
 check "attach" log_has "attach: ok"
 check "send" log_has "send: ok"
 check "claude screen was captured before submit" log_has "claude_after_send: exit 0"
