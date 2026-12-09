@@ -1,7 +1,8 @@
 #!/bin/sh
 # Live run of the tmux backend's foreground rule, on macOS or Linux, against a private tmux server and stub programs.
-# Not part of make check. Needs SKU_LIVE=1, SKU_NODE (the absolute path of a node binary) and SKU_BASH (the absolute
-# path of a bash binary that still runs when copied: macOS kills a copy of /bin/bash, so give it Homebrew's there).
+# Not part of make check. Needs SKU_LIVE=1, SKU_NODE (the absolute path of a node binary, with npx beside it or on PATH),
+# SKU_BASH (the absolute path of a bash binary that still runs when copied: macOS kills a copy of /bin/bash, so give it
+# Homebrew's there) and SKU_FISH (the absolute path of a fish binary).
 #
 # A pane is a session only while the matched process is the pane's foreground program. tmux names a pane's program
 # differently per platform (on Linux argv[0] of the foreground group's leader, cut at the first space; on macOS the
@@ -20,9 +21,11 @@
 #   titled     a node script that sets process.title to "titled tool"                         a session
 #   started    the plugin's own start of a one-word tool, with dash as tmux's default shell
 #              (dash forks a bare -c word): the tool is a session and a send reaches it      a session
-#   npx        npx runs a local node bin; npm leads the group and waits, the tool reads the
-#              terminal                                                                       a session, node's pid
-#   wrapped    sh -c "plainstub ...; :" forks plainstub and waits                             a session
+#   fishnojc   plainstub typed with & into fish with job-control none: fish leads the group
+#              and reads the terminal, the job's stdin is the terminal too                    not a session, send refused
+#   bashtty    plainstub typed with <&2 & into bash with set +m: the same shape in bash       not a session, send refused
+#   npx        npx runs a local node bin; npm leads the group and waits (unsupported)         not a session
+#   wrapped    sh -c "plainstub ...; :" forks plainstub and waits (unsupported)               not a session
 # The bash stubs are copies of SKU_BASH running a loop of builtins that prints "got:<line>" for each line it reads, so
 # a stub stays its own process and never runs what it reads. The node stub does the same.
 #
@@ -63,6 +66,9 @@ case "$BASH_BIN" in /*) ;; *) die "preflight: set SKU_BASH to the absolute path 
 NPX_BIN=$(dirname "$NODE_BIN")/npx
 [ -x "$NPX_BIN" ] || NPX_BIN=$(command -v npx) || die "preflight: no npx beside $NODE_BIN or on PATH"
 [ -x "$BASH_BIN" ] || die "preflight: $BASH_BIN is not executable"
+FISH_BIN=${SKU_FISH:-}
+case "$FISH_BIN" in /*) ;; *) die "preflight: set SKU_FISH to the absolute path of a fish binary" ;; esac
+[ -x "$FISH_BIN" ] || die "preflight: $FISH_BIN is not executable"
 [ -x /usr/bin/script ] || die "preflight: /usr/bin/script is not executable"
 [ -x /usr/bin/perl ] || die "preflight: /usr/bin/perl is not executable"
 [ -x /bin/dash ] || die "preflight: /bin/dash is not executable"
@@ -130,7 +136,8 @@ process.stdin.on("data", (chunk) => {
   for (const line of lines) process.stdout.write("got:" + line + "\n");
 });
 NODE
-# The npx row's package: a local bin that prints "got:<line>" for each line it reads.
+# The npx row's package: a local bin that prints "got:<line>" for each line it reads. npx is not supported; the row
+# checks that the tool under it is not found.
 mkdir -p "$R/work/node_modules/toolstub" "$R/work/node_modules/.bin"
 printf '{"name":"toolstub","version":"1.0.0","bin":{"toolstub":"cli.js"}}\n' >"$R/work/node_modules/toolstub/package.json"
 {
@@ -157,7 +164,8 @@ chmod 755 "$R/bin/startstub"
 
 cat >"$R/drive.lua" <<'EOF'
 -- Driver run by headless nvim outside the mux. Environment: SKU_REPO, SKU_OUT, SKU_SOCK, SKU_PANES (name=pane pairs),
--- SKU_AGAIN_FIRST (the pid of the suspended first copy in the "again" row), SKU_MAIN_PANE (the first window's pane).
+-- SKU_AGAIN_FIRST (the pid of the suspended first copy in the "again" row), SKU_MAIN_PANE (the first window's pane),
+-- SKU_JOBS (name=pid pairs: the plainstub job of the fishnojc and bashtty rows).
 local repo, out, sock = os.getenv("SKU_REPO"), os.getenv("SKU_OUT"), os.getenv("SKU_SOCK")
 vim.opt.rtp:prepend(repo)
 
@@ -223,7 +231,8 @@ local function run()
   end
 
   -- What tmux, ps and nvim say about each row, for the log.
-  for _, name in ipairs({ "own", "typed", "background", "suspended", "inner", "nojc", "again", "long", "aliased", "titled", "npx", "wrapped" }) do
+  local rows = { "own", "typed", "background", "suspended", "inner", "nojc", "again", "long", "aliased", "titled" }
+  for _, name in ipairs(vim.list_extend(rows, { "fishnojc", "bashtty", "npx", "wrapped" })) do
     local pane = panes[name]
     observe(name .. " #{pane_tty} #{pane_current_command}", format(pane, "#{pane_tty} #{pane_current_command}"))
   end
@@ -243,22 +252,33 @@ local function run()
     observe("suspended row after C-z: ps pgid tpgid tty", term.stdout)
   end
   local after = listed()
-  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled", "npx", "wrapped" }) do
+  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled" }) do
     check(name .. " is a session", after[panes[name]] ~= nil, after)
   end
-  for _, name in ipairs({ "background", "suspended", "inner", "nojc" }) do
+  for _, name in ipairs({ "background", "suspended", "inner", "nojc", "fishnojc", "bashtty", "npx", "wrapped" }) do
     check(name .. " is not a session", after[panes[name]] == nil, after[panes[name]])
   end
   local n = 0
   for _ in pairs(after) do
     n = n + 1
   end
-  check("nothing else is a session", n == 8, after)
-  local npx = after[panes.npx]
-  if npx then
-    local root = tonumber(format(panes.npx, "#{pane_pid}"))
-    observe("npx: pane pid (npm), session pid", { root, npx.pid })
-    check("npx: the session is the tool under npm, not npm", npx.tool == "npxtool" and npx.pid ~= root, npx)
+  check("nothing else is a session", n == 6, after)
+
+  -- A send to the job of a shell without job control, as if an attached session still named it, is refused and puts
+  -- nothing on the shell's prompt.
+  local jobs = {}
+  for pair in (os.getenv("SKU_JOBS") or ""):gmatch("%S+") do
+    local name, pid = pair:match("^(%w+)=(%d+)$")
+    jobs[name] = tonumber(pid)
+  end
+  for _, name in ipairs({ "fishnojc", "bashtty" }) do
+    local pid = jobs[name]
+    local term = vim.system({ "ps", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-p", tostring(pid) }, { text = true }):wait()
+    observe(name .. ": job pid, ps pgid tpgid tty", { pid, term.stdout })
+    local ok, err = backend.send({ pane = panes[name], pid = pid }, name .. "-probe")
+    check("a send to the " .. name .. " job is refused", ok == nil and err ~= nil and err.id == "backend_error", err)
+    vim.wait(500)
+    check("the " .. name .. " shell's prompt got nothing", screen(panes[name]):find(name .. "-probe", 1, true) == nil, screen(panes[name]))
   end
   local again = after[panes.again]
   if again then
@@ -275,7 +295,7 @@ local function run()
     vim.wait(500)
     check("the suspended pane got nothing", screen(panes.suspended):find("late-live", 1, true) == nil, screen(panes.suspended))
   end
-  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled", "npx", "wrapped" }) do
+  for _, name in ipairs({ "own", "typed", "again", "long", "aliased", "titled" }) do
     local session = after[panes[name]]
     if session then
       local text = name .. "-live"
@@ -360,20 +380,41 @@ tm send-keys -t "$P_AGAIN" Enter
 P_LONG=$(own_window "$R/bin/averyverylongtoolname" "$R/loop.sh")
 P_ALIASED=$(own_window "$BASH_BIN" -c "exec -a foo $R/bin/aliasstub $R/loop.sh")
 P_TITLED=$(own_window "$NODE_BIN" "$R/titled.js")
+# A shell without job control with a job typed with & that reads the terminal, left at its prompt. The shell gets two
+# words (-i), so tmux runs it as argv and it is the pane's own process: one word would go through dash's -c, which forks.
+shell_window() {
+  p=$(tm new-window -d -t main: -c "$R/work" -P -F '#{pane_id}' -- "$1" -i)
+  sleep 2
+  tm send-keys -t "$p" -l "$2"
+  tm send-keys -t "$p" Enter
+  echo "$p"
+}
+P_FISHNOJC=$(shell_window "$FISH_BIN" "status job-control none; plainstub $R/loop.sh &")
+P_BASHTTY=$(shell_window "$BASH_BIN" "set +m; plainstub $R/loop.sh <&2 &")
 P_NPX=$(own_window "$R/bin/npx" toolstub)
 P_WRAPPED=$(own_window /bin/sh -c "plainstub $R/loop.sh; :")
 PANES="own=$P_OWN typed=$P_TYPED background=$P_BG suspended=$P_SUSP inner=$P_INNER nojc=$P_NOJC again=$P_AGAIN"
-PANES="$PANES long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED npx=$P_NPX wrapped=$P_WRAPPED"
+PANES="$PANES long=$P_LONG aliased=$P_ALIASED titled=$P_TITLED fishnojc=$P_FISHNOJC bashtty=$P_BASHTTY npx=$P_NPX"
+PANES="$PANES wrapped=$P_WRAPPED"
 for pair in main=$MAIN_PANE $PANES; do
   case "${pair#*=}" in %[0-9]*) ;; *) die "could not read a pane id from tmux: '$pair'" ;; esac
 done
 echo "platform: $(uname -sr), $("$TMUX_BIN" -V), $("$NVIM" --version | head -n 1), node $("$NODE_BIN" --version)"
 echo "panes: $PANES"
 sleep 4
+# The job of each shell row: the plainstub below the pane's shell.
+JOBS=""
+for row in fishnojc=$P_FISHNOJC bashtty=$P_BASHTTY; do
+  root=$(tm display-message -p -t "${row#*=}" '#{pane_pid}')
+  job=$(pgrep -P "$root" | head -n 1)
+  case "$job" in [0-9]*) ;; *) die "could not read the job's pid in ${row%%=*}" ;; esac
+  [ "$(ps -o pgid= -p "$job" | tr -d ' ')" = "$(ps -o pgid= -p "$root" | tr -d ' ')" ] || die "the job of ${row%%=*} is not in its shell's group"
+  JOBS="$JOBS ${row%%=*}=$job"
+done
 
 say nvim "(headless, output $R/out/drive.txt)"
 tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" SKU_AGAIN_FIRST="$AGAIN_FIRST" \
-  SKU_MAIN_PANE="$MAIN_PANE" \
+  SKU_MAIN_PANE="$MAIN_PANE" SKU_JOBS="$JOBS" \
   /usr/bin/perl -e 'alarm 120; exec @ARGV' -- "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua" || true
 
 fail=0
