@@ -133,7 +133,8 @@ describe("watch, on the operating system's file events", function()
       -- The short form of the long directory, from cmd's %~s (GetShortPathName), whatever TEMP looks like. Not
       -- fnamemodify(":8"): on Neovim 0.12.6 it gave no 8.3 component on windows-latest (run 48249694254).
       local long = vim.fs.dirname(file):gsub("/", "\\")
-      local short = vim.trim(vim.fn.system({ "cmd.exe", "/d", "/c", ('for %I in ("%s") do @echo %~sI'):format(long) }))
+      local short =
+        vim.trim(vim.fn.system({ "cmd.exe", "/d", "/c", ('for %%I in ("%s") do @echo %%~sI'):format(long) }))
       expect.equality(vim.v.shell_error, 0)
       local sfile, sprobe = short .. "/one.txt", short .. "/probe.txt"
       -- The path opened really is a short one: a component is an 8.3 alias, and it is not the file's real name.
