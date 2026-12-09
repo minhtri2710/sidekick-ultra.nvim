@@ -6,7 +6,8 @@ says what it relies on (raw paste, the copy-mode exit, linked windows, the foreg
 Shapes tmux printed:
   split_window.txt          `split-window -h -d -P -F '#{pane_id}\t#{pane_pid}'` -> `%1<TAB>58283`; the active pane
                             stays. With an argv command pane_pid is the program; a one-element command goes through
-                            `sh -c`, which execs it.
+                            the default shell's `-c`. dash and fish fork a bare word, every shell tried execs
+                            `exec '<word>'` (live run of 2026-12-08, macOS and Linux), so start sends that form.
   stderr_missing_pane.txt   `can't find pane: %N`, exit 1, from send-keys, paste-buffer and `list-panes -t`.
   display_pane_gone.txt     `display-message -p -t %999 '#{pane_in_mode}'` for a missing pane: empty stdout (exit 0 is
                             inferred, stderr was not recorded). The backend reads it as "pane not found".
@@ -15,10 +16,16 @@ Shapes tmux printed:
   stderr_no_server.txt      `no server running on ...`, exit 1, for a socket that is bound but nobody answers
                             (both from the live run of 2026-12-08, tmux 3.8).
   list_panes.txt, list_panes_foreground.txt
-                            the fifth field `#{pane_current_command}` is the foreground program in the kernel's short
-                            form (ucomm): the shell while the program is suspended or in the background; `node` for a
-                            node that set process.title; the target's name for a symlink. list_panes_foreground.txt
-                            adds Claude Code as its executable `2.1.322` (plugin name `claude`).
+                            the fifth field `#{pane_tty}` is the pane's terminal: /dev/ttysNNN on macOS, /dev/pts/N on
+                            Linux (list_panes_foreground.txt gives %3 the Linux form). Both forms, and ps's
+                            `tpgid= tty=` answer (ttysNNN, pts/N; `0 ??` or `-1 ?` with no terminal), were seen in the
+                            live run of 2026-12-08 (tmux 3.8 on macOS and on Linux): the foreground rule kept the pane's
+                            own tool and a typed one, dropped a background, a suspended, an inner-terminal one and one
+                            run with & by a shell without job control, and found a copy started after a suspended one,
+                            whatever the program's name (long, set by exec -a, a process title). The live run of
+                            2026-12-09 also dropped a job typed with & into fish with job-control none and into bash
+                            with set +m and <&2 (stdin the terminal), a tool under npx and one under sh -c without exec
+                            (unsupported: the runner leads the group), on macOS and Linux.
   list_panes_linked.txt     after `link-window`, `list-panes -a` prints a pane once per session that links its window.
 
 Seen live and relied on, with no fixture of their own: `load-buffer -` then `paste-buffer -d -r -S` delivers
@@ -42,5 +49,4 @@ Still unverified:
                             missing pane stops at the mode check before it.
   the working-directory fallback
                             `#{pane_start_path}` when pane_current_path is empty: the branch was never taken live.
-  ucomm on Linux            `#{pane_current_command}` and `ps -o ucomm=` were compared on macOS only.
   real AI CLIs              the live runs used stubs; the specs' ps answers for a real Claude Code are hand-written.
