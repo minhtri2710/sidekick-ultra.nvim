@@ -227,7 +227,8 @@ describe("watch", function()
 
   it("closes a handle the OS refused to start, and watches the other directories", function()
     local base = fs_event_handles()
-    refused[dir_a] = "ENOSPC: no space left on device"
+    -- Keyed as the watcher names the directory: vim.fs.dirname's form, forward slashes on Windows.
+    refused[vim.fs.dirname(file_a)] = "ENOSPC: no space left on device"
     open(file_a)
     vim.cmd("split")
     open(file_b)
