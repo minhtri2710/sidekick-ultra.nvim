@@ -39,8 +39,9 @@ describe("scripts/nvim-floor", function()
     for _, name in ipairs(stubs or {}) do
       stub(name, "exit 99")
     end
+    -- env -i sets the whole environment: Neovim 0.11's vim.system drops an env PATH under clear_env.
     local res = vim
-      .system({ "/bin/sh", dir .. "/tree/scripts/nvim-floor" }, { env = { PATH = dir .. "/bin" }, clear_env = true })
+      .system({ "/usr/bin/env", "-i", "PATH=" .. dir .. "/bin", "/bin/sh", dir .. "/tree/scripts/nvim-floor" })
       :wait()
     return res, vim.uv.fs_stat(dir .. "/curl-reached") ~= nil
   end
