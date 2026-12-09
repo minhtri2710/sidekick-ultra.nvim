@@ -252,7 +252,13 @@ local function exec_word(word)
   return "exec '" .. word:gsub("'", "'\\''") .. "'"
 end
 
----The session record of the pane `start` just split, whose root process is `root`.
+---The session record of the pane `start` just split, whose root process is `root`: the started tool's own process.
+---tmux prints the pane once it has forked the root, which then runs its exec chain (the default shell's `-c` for a
+---one-word command, a #! script's interpreter, then the tool; seen live on Linux as dash, sh, then the tool, in one
+---pid), so a name read before the chain ends is not the tool's and would fail the liveness rule once the root execs on.
+---The tree is read again until it runs the tool; the wait ends when it does, when the root is no longer visible (it
+---exited) or a read fails, and at most after exec.DEFAULT_TIMEOUT_MS. No event says when an exec ends, so the condition
+---is polled.
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 ---@param pane string
@@ -260,24 +266,44 @@ end
 ---@return sidekick_ultra.Session? session
 ---@return sidekick_ultra.Error? err
 local function started_session(tool, opts, pane, root)
-  local _, pid, proc_name, find_err = find_tool(root, { [tool.name] = tool })
+  local own = { [tool.name] = tool }
+  local pid, proc_name, find_err, root_name
+  local _, why = vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
+    _, pid, proc_name, find_err = find_tool(root, own)
+    if pid or find_err then
+      return true
+    end
+    root_name = proc.name(root)
+    return root_name == nil
+  end, 1, true)
   if find_err then
     return nil, find_err
   end
-  if not pid then
-    proc_name = proc.name(root)
-    if not proc_name then
-      return nil, errors.new("backend_error", ("pane %s is not visible to this nvim"):format(pane))
-    end
-    pid = root
+  if pid then
+    ---@cast proc_name -nil
+    return session_of(tool.name, pane, opts.cwd, pid, proc_name)
   end
-  ---@cast proc_name -nil
-  return session_of(tool.name, pane, opts.cwd, pid, proc_name)
+  if not root_name then
+    return nil, errors.new("backend_error", ("pane %s is not visible to this nvim"):format(pane))
+  end
+  if why == -2 then
+    return nil, errors.new("backend_error", ("the wait for pane %s to run %s was interrupted"):format(pane, tool.name))
+  end
+  return nil,
+    errors.new(
+      "backend_error",
+      ("pane %s did not run %s within %d ms (last seen: %s)"):format(
+        pane,
+        tool.name,
+        exec.DEFAULT_TIMEOUT_MS,
+        root_name
+      )
+    )
 end
 
----Split a new pane to the right of nvim's own pane, without focus, running the tool.
----With several command words tmux runs them directly as argv; with one it goes through the default shell's `-c`, so
----that word is shell-escaped and exec'd (see `exec_word`).
+---Split a new pane to the right of nvim's own pane, without focus, running the tool, and return once the tool runs
+---there (see `started_session`). With several command words tmux runs them directly as argv; with one it goes through
+---the default shell's `-c`, so that word is shell-escaped and exec'd (see `exec_word`).
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 function M.start(tool, opts)
