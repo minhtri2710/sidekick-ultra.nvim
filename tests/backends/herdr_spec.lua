@@ -3,12 +3,13 @@ local exec = require("sidekick-ultra.exec")
 local fake = require("tests.helpers.fake")
 local helper = require("tests.helpers.backend")
 local herdr = require("sidekick-ultra.backends.herdr")
+local proc = require("sidekick-ultra.proc")
 
 local expect = MiniTest.expect
 
 local fixture = helper.fixtures("herdr", ".json")
 local SELF_PID, SELF_NAME = fake.self_proc()
--- A pid no process has, so `nvim_get_proc` finds nothing.
+-- A pid no process has, so `proc.name` finds nothing.
 local GONE_PID = 2000000000
 
 ---Decode a fixture, let `patch` change it, and encode it again.
@@ -646,16 +647,16 @@ describe("herdr backend", function()
     ---@param name string
     ---@param fn fun()
     local function with_child(name, fn)
-      local children, get_proc = vim.api.nvim_get_proc_children, vim.api.nvim_get_proc
+      local children, get_name = vim.api.nvim_get_proc_children, proc.name
       local child = SELF_PID + 1
       vim.api.nvim_get_proc_children = function(pid)
         return pid == SELF_PID and { child } or children(pid)
       end
-      vim.api.nvim_get_proc = function(pid)
-        return pid == child and { name = name, pid = child, ppid = SELF_PID } or get_proc(pid)
+      proc.name = function(pid)
+        return pid == child and name or get_name(pid)
       end
       local ok, err = pcall(fn)
-      vim.api.nvim_get_proc_children, vim.api.nvim_get_proc = children, get_proc
+      vim.api.nvim_get_proc_children, proc.name = children, get_name
       if not ok then
         error(err, 0)
       end
