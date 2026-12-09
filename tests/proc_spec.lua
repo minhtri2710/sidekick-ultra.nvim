@@ -109,6 +109,28 @@ describe("proc", function()
         expect.equality(type(pid), "number")
         expect.equality(proc.name(pid --[[@as integer]]), "averyverylongtoolname")
       end)
+
+      -- The kernel runs a #! script as its interpreter with the script as an argument, so argv0 is the interpreter's
+      -- and the name is "sh", not the script's (Linux's own comm would be the script's). Seen for #!/bin/sh on macOS
+      -- (nvim_get_proc; "sh" though /bin/sh runs bash there) and on Linux (/proc/<pid>/cmdline; dash on Ubuntu).
+      it("of a running #! script is its interpreter's, not the script's", function()
+        expect.equality(vim.fn.executable("/bin/sh"), 1)
+        local dir = vim.fn.tempname()
+        vim.fn.mkdir(dir, "p")
+        local script = dir .. "/shebang-tool"
+        vim.fn.writefile({ "#!/bin/sh", "sleep 30; :" }, script)
+        expect.equality(vim.uv.fs_chmod(script, 493), true)
+        local handle, pid = vim.uv.spawn(script, {}, function() end)
+        MiniTest.finally(function()
+          if handle then
+            handle:kill("sigkill")
+            handle:close()
+          end
+          vim.fn.delete(dir, "rf")
+        end)
+        expect.equality(type(pid), "number")
+        expect.equality(proc.name(pid --[[@as integer]]), "sh")
+      end)
     end
   end)
 
