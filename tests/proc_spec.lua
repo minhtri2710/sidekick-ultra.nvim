@@ -88,6 +88,56 @@ describe("proc", function()
       )
     end)
 
+    -- Inside execve a process has its new address space before its argv: cmdline reads empty while statm's size is
+    -- above 0 (seen live in every exec). A zombie, an exiting process and a kernel thread have no address space: statm
+    -- is all zeros. The kernel gives no event for an exec, so `name` waits on the files; vim.wait is replaced, so the
+    -- exec ends (or the process exits) exactly when the wait first asks.
+    it("on Linux, is the program's name once an exec in progress ends; nil at once without an address space", function()
+      exec.LINUX = true
+      local orig_dir, orig_wait = proc.PROC_DIR, vim.wait
+      proc.PROC_DIR = vim.fn.tempname()
+      MiniTest.finally(function()
+        vim.wait = orig_wait
+        vim.fn.delete(proc.PROC_DIR, "rf")
+        proc.PROC_DIR = orig_dir
+      end)
+      local pid = 2000000000
+      local function put(file, text)
+        vim.fn.mkdir(("%s/%d"):format(proc.PROC_DIR, pid), "p")
+        local handle = assert(io.open(("%s/%d/%s"):format(proc.PROC_DIR, pid, file), "wb"))
+        handle:write(text)
+        handle:close()
+      end
+      local waits, ends = {}, nil
+      vim.wait = function(ms, cond, _, fast_only)
+        table.insert(waits, { ms, fast_only })
+        ends()
+        return cond()
+      end
+      local IN_EXEC, NO_MM = "1 0 0 0 0 1 0\n", "0 0 0 0 0 0 0\n"
+
+      put("cmdline", "")
+      put("statm", IN_EXEC)
+      ends = function()
+        put("cmdline", "/x/bin/plainstub\0/x/loop.sh\0")
+        put("statm", "1390 735 678 367 0 444 0\n")
+      end
+      expect.equality({ proc.name(pid), waits }, { "plainstub", { { exec.DEFAULT_TIMEOUT_MS, true } } })
+
+      -- The exec failed: the process exits without a program, and the wait ends with no name.
+      put("cmdline", "")
+      put("statm", IN_EXEC)
+      waits = {}
+      ends = function()
+        put("statm", NO_MM)
+      end
+      expect.equality({ proc.name(pid), #waits }, { nil, 1 })
+
+      -- A zombie or a kernel thread: no wait.
+      waits = {}
+      expect.equality({ proc.name(pid), waits }, { nil, {} })
+    end)
+
     -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc. The program is a link to
     -- this nvim, which does not care what it is called (sleep can be a multicall binary that does). Unix only: Windows
     -- has no 15-byte name, and a symlink there needs a privilege, so the row is not registered there.

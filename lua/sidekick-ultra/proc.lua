@@ -18,6 +18,27 @@ local M = {}
 ---Where Linux shows its processes. Specs point it at a directory of their own.
 M.PROC_DIR = "/proc"
 
+---@param path string
+---@return string? text nil when the file cannot be read (the process is gone)
+local function read_file(path)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  local text = file:read("a")
+  file:close()
+  return text
+end
+
+---Whether the process whose /proc directory is `dir` has an address space: the first `statm` field, its size in pages,
+---is above zero. A process with an empty cmdline and an address space is inside execve.
+---@param dir string
+---@return boolean
+local function in_exec(dir)
+  local size = tonumber(((read_file(dir .. "statm") or ""):match("^%d+")))
+  return size ~= nil and size > 0
+end
+
 ---A process's name: the basename of its argv0 (everything up to the last "/" dropped, as nvim does on macOS), or the
 ---title a program set over it. On macOS and Windows that is what `nvim_get_proc` reads (`ps -o comm=` on macOS gives
 ---argv0 whole: a long name, `exec -a foo` and a process title, seen live). On Linux `nvim_get_proc` reads the kernel's
@@ -26,17 +47,27 @@ M.PROC_DIR = "/proc"
 ---title overwrites (as on macOS), and any user can read it. `/proc/<pid>/exe` would not do: it names the file that runs
 ---(the version-named file Claude Code's `claude` link points to, `node` for a titled node process, the real file for
 ---`exec -a`), and another user's is unreadable. Only argv0 is kept; the rest of the command line is dropped here.
+---
+---A process inside execve has no argv yet: from the moment the kernel gives it the new address space until the loader
+---has put argv on the new stack, its cmdline reads empty (fs/proc/base.c get_mm_cmdline: `!mm->env_end`; seen live in
+---every exec, tens of microseconds, under 3 ms). It runs a program the moment the exec ends, so its name is read once
+---the exec has ended: the wait ends when cmdline has bytes, or when the process has no address space left (the exec
+---failed and it is exiting) or is gone, and at most after exec.DEFAULT_TIMEOUT_MS. The kernel offers no event for an
+---exec that an unprivileged reader can wait on, so the condition is polled. Only an empty cmdline with an address
+---space waits; a zombie, an exiting process and a kernel thread have none (`statm` reads zero) and answer at once.
 ---@param pid integer
 ---@return string? name nil when the process is not visible to this nvim, or on Linux has no argv0 (a zombie, a kernel
 ---   thread), which runs no tool
 function M.name(pid)
   if exec.LINUX then
-    local file = io.open(("%s/%d/cmdline"):format(M.PROC_DIR, pid), "rb")
-    if not file then
-      return nil
+    local dir = ("%s/%d/"):format(M.PROC_DIR, pid)
+    local argv = read_file(dir .. "cmdline")
+    if argv == "" and in_exec(dir) then
+      vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
+        argv = read_file(dir .. "cmdline")
+        return argv ~= "" or not in_exec(dir)
+      end, 1, true)
     end
-    local argv = file:read("a")
-    file:close()
     local name = (((argv or ""):match("^[^%z]*") or ""):gsub("^.*/", ""))
     return name ~= "" and name or nil
   end
