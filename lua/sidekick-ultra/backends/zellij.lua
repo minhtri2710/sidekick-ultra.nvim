@@ -16,9 +16,9 @@ local procname = require("sidekick-ultra.procname")
 local M = { name = "zellij" }
 
 -- `start` waits for the new pane to show the tool as its program (the env wrapper and a shell show first): no new
--- list-panes poll starts once START_WAIT_MS have passed since new-pane returned, and polls are START_STEP_MS apart.
+-- list-panes poll starts once START_WAIT_MS have passed since new-pane returned, and polls are exec.START_STEP_MS
+-- apart.
 local START_WAIT_MS = 2000
-local START_STEP_MS = 50
 
 ---@return number
 local function now()
@@ -285,7 +285,7 @@ local function started_session(tool, session, id)
     if now() >= deadline then
       break
     end
-    vim.wait(START_STEP_MS)
+    vim.wait(exec.START_STEP_MS)
     if now() >= deadline then
       break
     end

@@ -252,9 +252,6 @@ local function exec_word(word)
   return "exec '" .. word:gsub("'", "'\\''") .. "'"
 end
 
----Time between two reads of a started pane's tree (see `started_session`), the same step as rex's start wait.
-local START_STEP_MS = 50
-
 ---@return number
 local function now()
   return vim.uv.hrtime() / 1e6
@@ -266,8 +263,8 @@ end
 ---pid), so a name read before the chain ends is not the tool's and would fail the liveness rule once the root execs on.
 ---The tree is read again until it runs the tool; the wait ends when it does, when the root is no longer visible (it
 ---exited) or a read fails, when the user interrupts it, and at the last read once exec.DEFAULT_TIMEOUT_MS have passed.
----No event says when an exec ends, so the tree is polled, START_STEP_MS apart: a read walks the tree and may run `ps`,
----so a start that never finds its tool must not read it in a tight loop. Only fast events run between reads.
+---No event says when an exec ends, so the tree is polled, exec.START_STEP_MS apart: a read walks the tree and may run
+---`ps`, so a start that never finds its tool must not read it in a tight loop. Only fast events run between reads.
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 ---@param pane string
@@ -294,7 +291,7 @@ local function started_session(tool, opts, pane, root)
     if now() >= deadline then
       break
     end
-    local _, why = vim.wait(START_STEP_MS, nil, nil, true)
+    local _, why = vim.wait(exec.START_STEP_MS, nil, nil, true)
     if why == -2 then
       return nil,
         errors.new("backend_error", ("the wait for pane %s to run %s was interrupted"):format(pane, tool.name))

@@ -141,7 +141,8 @@ local function fake_clock(interrupt_at)
   return sleeps
 end
 
----`n` of start's sleeps: 50 ms each, during which only fast events run.
+---`n` of start's sleeps: 50 ms each (exec.START_STEP_MS, written out so a change to it fails the rows that pin how
+---often start reads the tree), during which only fast events run.
 ---@param n integer
 ---@return table[]
 local function steps(n)
