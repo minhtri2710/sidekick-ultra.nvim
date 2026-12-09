@@ -29,10 +29,13 @@ esac
 dir=$root/.tests/nvim-$version
 bin=$dir/$asset/bin/nvim$exe
 if [ ! -x "$bin" ]; then
-  # Every command the fetch runs, checked before it starts, so a runner image without one names it at once.
+  # Every command the fetch runs, checked before it starts, so a runner image without one names it at once. Git Bash's
+  # own tar (GNU) reads no zip, so the Windows zip goes to the bsdtar Windows ships in System32.
   if [ "$ext" = zip ]; then
-    need="curl perl cygpath powershell.exe"
+    untar=$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe
+    need="curl perl cygpath $untar"
   else
+    untar=tar
     need="curl perl tar"
   fi
   command -v shasum >/dev/null 2>&1 || need="$need sha256sum"
@@ -55,12 +58,11 @@ if [ ! -x "$bin" ]; then
     echo "$sum  $tmp/nvim.$ext" | sha256sum -c >&2
   fi
   if [ "$ext" = zip ]; then
-    # Git Bash need not ship unzip (the windows-latest image 20261207.335 has none); Windows PowerShell is part of
-    # Windows, and Expand-Archive fails the step on a bad archive.
-    SKU_ZIP=$(cygpath -w "$tmp/nvim.$ext") SKU_DEST=$(cygpath -w "$tmp") powershell.exe -NoProfile -NonInteractive \
-      -Command '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:SKU_ZIP -DestinationPath $env:SKU_DEST'
+    # Git Bash need not ship unzip (the windows-latest image 20261207.335 has none). Windows' bsdtar reads a zip and
+    # takes Windows paths.
+    "$untar" -xf "$(cygpath -w "$tmp/nvim.$ext")" -C "$(cygpath -w "$tmp")"
   else
-    tar -xzf "$tmp/nvim.$ext" -C "$tmp"
+    "$untar" -xzf "$tmp/nvim.$ext" -C "$tmp"
   fi
   # rename(2) moves the tree in whole and refuses a non-empty target, so a fetch running
   # at the same time in this worktree neither deletes our tree nor lands inside it.
