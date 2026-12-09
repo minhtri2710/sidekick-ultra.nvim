@@ -89,7 +89,8 @@ describe("proc", function()
     -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc. The program is a link to
     -- this nvim, which does not care what it is called (sleep can be a multicall binary that does).
     it("is the whole name of a running program whose name is longer than 15 bytes", function()
-      if exec.WINDOWS then
+      -- before_each forces exec.WINDOWS off for the stubbed ps rows; `windows` holds the host's real flag.
+      if windows then
         MiniTest.skip("a symlink needs Unix")
       end
       local dir = vim.fn.tempname()
