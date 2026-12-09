@@ -91,7 +91,8 @@ describe("proc", function()
     -- Inside execve a process has its new address space before its argv: cmdline reads empty while statm's size is
     -- above 0 (seen live in every exec). A zombie, an exiting process and a kernel thread have no address space: statm
     -- is all zeros. The kernel gives no event for an exec, so `name` waits on the files; vim.wait is replaced, so the
-    -- exec ends (or the process exits) exactly when the wait first asks.
+    -- exec ends (or the process exits) exactly when the wait first asks, and records whether the condition then ended
+    -- it: a condition that misses the end would make the real wait run to its bound and block nvim.
     it("on Linux, is the program's name once an exec in progress ends; nil at once without an address space", function()
       exec.LINUX = true
       local orig_dir, orig_wait = proc.PROC_DIR, vim.wait
@@ -110,9 +111,10 @@ describe("proc", function()
       end
       local waits, ends = {}, nil
       vim.wait = function(ms, cond, _, fast_only)
-        table.insert(waits, { ms, fast_only })
         ends()
-        return cond()
+        local ended = cond()
+        table.insert(waits, { ms, fast_only, ended })
+        return ended
       end
       local IN_EXEC, NO_MM = "1 0 0 0 0 1 0\n", "0 0 0 0 0 0 0\n"
 
@@ -122,7 +124,7 @@ describe("proc", function()
         put("cmdline", "/x/bin/plainstub\0/x/loop.sh\0")
         put("statm", "1390 735 678 367 0 444 0\n")
       end
-      expect.equality({ proc.name(pid), waits }, { "plainstub", { { exec.DEFAULT_TIMEOUT_MS, true } } })
+      expect.equality({ proc.name(pid), waits }, { "plainstub", { { exec.DEFAULT_TIMEOUT_MS, true, true } } })
 
       -- The exec failed: the process exits without a program, and the wait ends with no name.
       put("cmdline", "")
@@ -131,7 +133,7 @@ describe("proc", function()
       ends = function()
         put("statm", NO_MM)
       end
-      expect.equality({ proc.name(pid), #waits }, { nil, 1 })
+      expect.equality({ proc.name(pid), waits }, { nil, { { exec.DEFAULT_TIMEOUT_MS, true, true } } })
 
       -- A zombie or a kernel thread: no wait.
       waits = {}
