@@ -34,6 +34,17 @@ copy mode is left first; `select-window -t %N ; select-pane -t %N` makes %N acti
 that pane's server; a node and a python script stub, each the own process of a pane, are found by their script name
 (live run of 2026-12-08). tmux 3.7 is the floor (README, the health warning).
 
+The client's locale (live run of 2026-12-09, tmux 3.8 on macOS and Linux): without -u a client with LANG=C or no
+locale prints each tab as "_", and with -u a real tab:
+  -- LANG=C tmux (no -u) list-panes -a -F '#{pane_id}<TAB>#{session_name}<TAB>#{pane_dead}' | od -c
+  0000000   %   0   _   m   a   i   n   _   0  \n
+  -- LANG=C tmux -u list-panes -a -F '#{pane_id}<TAB>#{session_name}<TAB>#{pane_dead}' | od -c
+  0000000   %   0  \t   m   a   i   n  \t   0  \n
+The backend passes -u on every call; the foreground live run, which now runs with no UTF-8 locale, passes with LANG=C
+on both and with LANG unset on Linux (red before: "tmux printed an unexpected pane list"). On macOS a run with LANG
+unset passes before and after: nvim sets LANG=en_US.UTF-8 for itself and its children when none is set, so the client
+is UTF-8 anyway.
+
 Malformed on purpose: list_panes_bad_fields.txt, list_panes_bad_id.txt, list_panes_bad_pid.txt,
 list_panes_tab_in_path.txt (a path holding a tab), list_panes_empty.txt.
 
