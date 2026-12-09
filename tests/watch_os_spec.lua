@@ -12,28 +12,6 @@ local BOUND_MS = 60000
 
 local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
 
--- DIAG(windows): temporary, removed before merge.
-local diag_n = 0
-local function diag(fmt, ...)
-  vim.uv.fs_write(2, ("DIAG " .. fmt .. "\n"):format(...))
-end
-local function diag_cb(label)
-  return function(err, filename, events)
-    diag_n = diag_n + 1
-    if diag_n <= 60 then
-      diag(
-        "cb[%s] #%d err=%s filename=%s events=%s",
-        label,
-        diag_n,
-        tostring(err),
-        vim.inspect(filename),
-        vim.inspect(events, { newline = " ", indent = "" })
-      )
-    end
-  end
-end
-local diag_handles = {}
-
 ---Directories the watcher started a handle on -> file name -> how often the watcher's callback ran for it.
 ---@type table<string, table<string, integer>>
 local seen = {}
@@ -52,13 +30,11 @@ local function spy()
     local spied = {}
     function spied:start(dir, flags, callback)
       local rc = handle:start(dir, flags, function(err, filename, events)
-        diag_cb("watcher")(err, filename, events)
         callback(err, filename, events)
         if filename then
           seen[dir][filename] = (seen[dir][filename] or 0) + 1
         end
       end)
-      diag("watcher start rc=%s dir=%q", tostring(rc), dir)
       if rc == 0 then
         seen[dir] = {}
       end
@@ -97,39 +73,16 @@ describe("watch, on the operating system's file events", function()
     seen, timers = {}, {}
     spy()
     fake.reset({ claude = { cmd = fake.INSTALLED } })
-    -- The directory by its long name. On Windows tempname() can sit under an 8.3 short name (C:\Users\RUNNER~1),
-    -- which resolve() keeps; libuv reports a file under a handle on such a directory relative to the long name, cut at
-    -- the short name's length ("88\probe.txt"), so the spy could not count it. The watcher ignores the name.
+    -- The directory by its long name. On Windows tempname() can sit under an 8.3 short name (C:\Users\RUNNER~1) that
+    -- resolve() keeps, and on a handle started on such a path libuv (Neovim 0.12) names a file by the long path cut at
+    -- the short path's length ("88\probe.txt"), so the spy would never count it. The watcher ignores the name.
     local dir = vim.fn.tempname()
     vim.fn.mkdir(dir, "p")
     dir = assert(vim.uv.fs_realpath(dir))
     file, probe = dir .. "/one.txt", dir .. "/probe.txt"
     vim.fn.writefile({ "one" }, file)
-    diag("TEMP=%s tempname-resolved=%q realpath=%s", tostring(vim.env.TEMP), dir, vim.inspect(vim.uv.fs_realpath(dir)))
-    local forms = { backslash = (dir:gsub("/", "\\")), realpath = vim.uv.fs_realpath(dir) }
-    for label, path in pairs(forms) do
-      local h = new_fs_event()
-      local rc, e = h:start(path, {}, diag_cb(label))
-      diag("control %s start rc=%s err=%s path=%q", label, tostring(rc), tostring(e), path)
-      table.insert(diag_handles, h)
-    end
   end)
   after_each(function()
-    for _, h in ipairs(diag_handles) do
-      h:close()
-    end
-    diag_handles = {}
-    diag("seen=%s", vim.inspect(seen, { newline = " ", indent = "" }))
-    diag(
-      "callbacks total=%d timers=%s",
-      diag_n,
-      vim.inspect(
-        vim.tbl_map(function(t)
-          return { active = t:is_active(), closing = t:is_closing() }
-        end, timers),
-        { newline = " ", indent = "" }
-      )
-    )
     registry.reset()
     watch.setup(false)
     vim.cmd("silent! %bwipeout!")
@@ -140,7 +93,6 @@ describe("watch, on the operating system's file events", function()
     vim.cmd("silent edit " .. vim.fn.fnameescape(file))
     registry.attach(fake.session("herdr", "claude"))
     fake.flush()
-    diag("bufname=%q dirname=%q", vim.api.nvim_buf_get_name(0), vim.fs.dirname(file))
     -- One handle, on the file's directory, named as vim.fs.dirname names it (forward slashes on Windows).
     local dir = vim.fs.dirname(file)
     expect.equality(vim.tbl_keys(seen), { dir })
@@ -171,34 +123,5 @@ describe("watch, on the operating system's file events", function()
     )
     settle()
     expect.equality(vim.api.nvim_buf_get_lines(vim.fn.bufnr(file), 0, 1, false), { "edited" })
-  end)
-
-  -- DIAG(windows): the product on the short-name form a user can have (resolve(tempname()) on the runner).
-  it("DIAG reloads a buffer opened under the short-name path", function()
-    local short = vim.fn.resolve(vim.fn.tempname())
-    vim.fn.mkdir(short, "p")
-    local sfile, sprobe = short .. "/one.txt", short .. "/probe.txt"
-    vim.fn.writefile({ "one" }, sfile)
-    vim.cmd("silent edit " .. vim.fn.fnameescape(sfile))
-    registry.attach(fake.session("herdr", "claude"))
-    fake.flush()
-    local sdir = vim.fs.dirname(sfile)
-    diag("short dir=%q handles=%s", sdir, vim.inspect(vim.tbl_keys(seen)))
-    local before = diag_n
-    local probed = vim.wait(BOUND_MS, function()
-      if diag_n > before then
-        return true
-      end
-      vim.fn.writefile({ "probe" }, sprobe)
-      return false
-    end, 20)
-    diag("short probed=%s", tostring(probed))
-    settle()
-    vim.fn.writefile({ "edited", "more" }, sfile)
-    local reloaded = vim.wait(BOUND_MS, function()
-      return vim.api.nvim_buf_get_lines(vim.fn.bufnr(sfile), 0, 1, false)[1] == "edited"
-    end, 1)
-    diag("short reloaded=%s seen=%s", tostring(reloaded), vim.inspect(seen[sdir], { newline = " ", indent = "" }))
-    expect.equality(reloaded, true)
   end)
 end)
