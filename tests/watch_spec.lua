@@ -13,32 +13,30 @@ local function first_line(path)
   return vim.api.nvim_buf_get_lines(vim.fn.bufnr(path), 0, 1, false)[1]
 end
 
----The fs_event handles started while `hold_fs_events` is in place: handle -> its directory and callback.
----@type table<table, { dir: string, callback: function }>
+---The fs_event handles opened while `hold_fs_events` is in place and not yet closed: handle -> its directory and
+---callback once started.
+---@type table<table, { dir?: string, callback?: function }>
 local started = {}
 local new_fs_event = vim.uv.new_fs_event
 
----Hold back the operating system's file events. Each handle stays a real one on its directory (so `vim.uv.walk` sees
----it), but what the OS reports never reaches its callback: `edit` delivers the event instead. The OS's delivery has
----no bound a spec can wait out (macOS FSEvents takes seconds under load) and can carry a write made before the handle
----started, so a spec that waits for it races the OS.
+---Stand in for the operating system's file events: each handle is a table, not a libuv handle, and `edit` delivers
+---the event. The OS has no bound a spec can wait out, in either direction: its delivery (macOS FSEvents takes seconds
+---under load) can also carry a write made before the handle started, and closing a real handle on macOS blocks the
+---loop until FSEvents lets go of it (measured up to 363 ms under load), inside the wait of whatever flush follows.
 local function hold_fs_events()
   vim.uv.new_fs_event = function()
-    local handle = new_fs_event()
-    if not handle then
-      return handle
-    end
     local held = {}
-    function held:start(dir, flags, callback)
-      local rc = handle:start(dir, flags, function() end)
-      if rc == 0 then
-        started[self] = { dir = dir, callback = callback }
+    started[held] = {}
+    function held:start(dir, _, callback)
+      local stat = vim.uv.fs_stat(dir)
+      if not (stat and stat.type == "directory") then
+        return nil, "ENOENT: no such file or directory: " .. dir
       end
-      return rc
+      started[self] = { dir = dir, callback = callback }
+      return 0
     end
     function held:close()
       started[self] = nil
-      handle:close()
     end
     return held
   end
@@ -88,16 +86,10 @@ local function expect_no_reload(path)
   expect.equality(first_line(path), before)
 end
 
----The number of open fs_event handles in the loop: the watcher holds one per watched directory.
+---The number of fs_event handles the watcher opened and has not closed: it holds one per watched directory.
 ---@return integer
 local function fs_event_handles()
-  local n = 0
-  vim.uv.walk(function(handle)
-    if handle:get_type() == "fs_event" and not handle:is_closing() then
-      n = n + 1
-    end
-  end)
-  return n
+  return vim.tbl_count(started)
 end
 
 describe("watch", function()
