@@ -2,12 +2,12 @@ local expect = MiniTest.expect
 
 local root = vim.fs.dirname(vim.fs.dirname(vim.uv.fs_realpath(debug.getinfo(1, "S").source:sub(2))))
 
--- scripts/nvim-floor is a sh script, and Windows runs the suite without sh: these rows are not registered there.
-if vim.fn.has("win32") == 1 then
-  return
-end
-
 describe("scripts/nvim-floor", function()
+  -- scripts/nvim-floor is a sh script, and Windows runs the suite without sh: these rows are not registered there.
+  if require("sidekick-ultra.exec").WINDOWS then
+    return
+  end
+
   local dir
 
   ---A copy of the script (with the health.lua it reads) run with PATH holding only `tools`, `uname` answering
