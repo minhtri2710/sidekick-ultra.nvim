@@ -97,8 +97,12 @@ describe("watch, on the operating system's file events", function()
     seen, timers = {}, {}
     spy()
     fake.reset({ claude = { cmd = fake.INSTALLED } })
-    local dir = vim.fn.resolve(vim.fn.tempname())
+    -- The directory by its long name. On Windows tempname() can sit under an 8.3 short name (C:\Users\RUNNER~1),
+    -- which resolve() keeps; libuv reports a file under a handle on such a directory relative to the long name, cut at
+    -- the short name's length ("88\probe.txt"), so the spy could not count it. The watcher ignores the name.
+    local dir = vim.fn.tempname()
     vim.fn.mkdir(dir, "p")
+    dir = assert(vim.uv.fs_realpath(dir))
     file, probe = dir .. "/one.txt", dir .. "/probe.txt"
     vim.fn.writefile({ "one" }, file)
     diag("TEMP=%s tempname-resolved=%q realpath=%s", tostring(vim.env.TEMP), dir, vim.inspect(vim.uv.fs_realpath(dir)))
@@ -167,5 +171,34 @@ describe("watch, on the operating system's file events", function()
     )
     settle()
     expect.equality(vim.api.nvim_buf_get_lines(vim.fn.bufnr(file), 0, 1, false), { "edited" })
+  end)
+
+  -- DIAG(windows): the product on the short-name form a user can have (resolve(tempname()) on the runner).
+  it("DIAG reloads a buffer opened under the short-name path", function()
+    local short = vim.fn.resolve(vim.fn.tempname())
+    vim.fn.mkdir(short, "p")
+    local sfile, sprobe = short .. "/one.txt", short .. "/probe.txt"
+    vim.fn.writefile({ "one" }, sfile)
+    vim.cmd("silent edit " .. vim.fn.fnameescape(sfile))
+    registry.attach(fake.session("herdr", "claude"))
+    fake.flush()
+    local sdir = vim.fs.dirname(sfile)
+    diag("short dir=%q handles=%s", sdir, vim.inspect(vim.tbl_keys(seen)))
+    local before = diag_n
+    local probed = vim.wait(BOUND_MS, function()
+      if diag_n > before then
+        return true
+      end
+      vim.fn.writefile({ "probe" }, sprobe)
+      return false
+    end, 20)
+    diag("short probed=%s", tostring(probed))
+    settle()
+    vim.fn.writefile({ "edited", "more" }, sfile)
+    local reloaded = vim.wait(BOUND_MS, function()
+      return vim.api.nvim_buf_get_lines(vim.fn.bufnr(sfile), 0, 1, false)[1] == "edited"
+    end, 1)
+    diag("short reloaded=%s seen=%s", tostring(reloaded), vim.inspect(seen[sdir], { newline = " ", indent = "" }))
+    expect.equality(reloaded, true)
   end)
 end)
