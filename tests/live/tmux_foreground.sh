@@ -39,7 +39,9 @@
 # tmux must be 3.7 or later (the plugin's floor: paste-buffer -S); Ubuntu 26.04 ships 3.6, so a Linux run builds 3.8.
 #
 # Every tmux call names the private socket /tmp/sku-live-tmux-fg/tmux.sock with -S (own HOME, TMPDIR and TMUX_TMPDIR,
-# -f /dev/null), and the run ends with kill-server and rm -rf of that literal root.
+# -f /dev/null), and the run ends with kill-server and rm -rf of that literal root. The run records each process it
+# starts (the tmux server and every process below it, by pid and start time) and fails if any of them outlives the
+# teardown.
 set -eu
 
 [ "${SKU_LIVE:-}" = 1 ] || {
@@ -109,12 +111,52 @@ tm() {
   tm_env "$TMUX_BIN" -S "$SOCK" -f /dev/null "$@"
 }
 
+# The processes the run started, as pid=start-time words: the start time tells a reused pid apart.
+STARTED=
+started_at() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' '_'; }
+record_pid() {
+  at=$(started_at "$1")
+  [ -n "$at" ] || return 0
+  case " $STARTED " in *" $1=$at "*) ;; *) STARTED="$STARTED $1=$at" ;; esac
+}
+record_tree() {
+  for c in $(pgrep -P "$1"); do
+    record_pid "$c"
+    record_tree "$c"
+  done
+}
+# The tmux server and every process below it now.
+record_started() {
+  srv=$(tm display-message -p '#{pid}' 2>/dev/null) || return 0
+  case "$srv" in [0-9]*) ;; *) return 0 ;; esac
+  record_pid "$srv"
+  record_tree "$srv"
+}
+# The recorded processes still running.
+still_running() {
+  for w in $STARTED; do
+    if [ "$(started_at "${w%%=*}")" = "${w#*=}" ]; then echo "$w"; fi
+  done
+}
+
 cleanup() {
   status=$?
   trap - EXIT INT TERM
   if [ "$CREATED" = 1 ]; then
+    record_started
     tm kill-server 2>/dev/null || true
-    sleep 1
+    # Wait up to 5s for every recorded process to end; each one still running then fails the run.
+    n=0
+    left=$(still_running)
+    while [ -n "$left" ] && [ "$n" -lt 50 ]; do
+      sleep 0.1
+      n=$((n + 1))
+      left=$(still_running)
+    done
+    for w in $left; do
+      echo "FAIL teardown: pid ${w%%=*} the run started is still running: $(ps -o stat=,command= -p "${w%%=*}")"
+      [ "$status" != 0 ] || status=1
+    done
     if [ -n "$MNT" ]; then
       say hdiutil detach -force "$MNT"
       /usr/bin/hdiutil detach -force "$MNT" >/dev/null 2>&1 || true
@@ -471,6 +513,7 @@ for row in fishnojc=$P_FISHNOJC bashtty=$P_BASHTTY; do
   [ "$(ps -o pgid= -p "$job" | tr -d ' ')" = "$(ps -o pgid= -p "$root" | tr -d ' ')" ] || die "the job of ${row%%=*} is not in its shell's group"
   JOBS="$JOBS ${row%%=*}=$job"
 done
+record_started
 
 say nvim "(headless, output $R/out/drive.txt)"
 tm_env SKU_REPO="$REPO" SKU_OUT="$R/out/drive.txt" SKU_SOCK="$SOCK" SKU_PANES="$PANES" SKU_AGAIN_FIRST="$AGAIN_FIRST" \
