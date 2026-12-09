@@ -82,20 +82,17 @@ local function record(routes)
   end)
 end
 
----A process table for `nvim_get_proc` / `nvim_get_proc_children`: pid -> { name, kids }. A pid without an entry is
----unreadable (both calls fail for it).
+---A process table for `proc.name` / `nvim_get_proc_children`: pid -> { name, kids }. A pid without an entry is
+---unreadable (no name, and the children read fails).
 ---@param procs table<integer, { name: string, kids?: integer[] }>
 ---@return fun() restore
 ---@return table<integer, integer> visits how many times each pid's children were read
 local function fake_procs(procs)
-  local get, children = vim.api.nvim_get_proc, vim.api.nvim_get_proc_children
+  local proc = require("sidekick-ultra.proc")
+  local name, children = proc.name, vim.api.nvim_get_proc_children
   local visits = {}
-  vim.api.nvim_get_proc = function(pid)
-    local p = procs[pid]
-    if not p then
-      error("no such process")
-    end
-    return { name = p.name, ppid = 1 }
+  proc.name = function(pid)
+    return procs[pid] and procs[pid].name
   end
   vim.api.nvim_get_proc_children = function(pid)
     local p = procs[pid]
@@ -107,7 +104,7 @@ local function fake_procs(procs)
     return visits[pid] > 3 and {} or p.kids or {}
   end
   return function()
-    vim.api.nvim_get_proc, vim.api.nvim_get_proc_children = get, children
+    proc.name, vim.api.nvim_get_proc_children = name, children
   end, visits
 end
 
