@@ -86,17 +86,18 @@ describe("proc", function()
       )
     end)
 
-    -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc.
+    -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc. The program is a link to
+    -- this nvim, which does not care what it is called (sleep can be a multicall binary that does).
     it("is the whole name of a running program whose name is longer than 15 bytes", function()
       if exec.WINDOWS then
-        MiniTest.skip("a symlink to sleep needs Unix")
+        MiniTest.skip("a symlink needs Unix")
       end
       local dir = vim.fn.tempname()
       vim.fn.mkdir(dir, "p")
       local program = dir .. "/averyverylongtoolname"
-      local sleep = vim.fn.exepath("sleep")
-      expect.equality(sleep ~= "" and vim.uv.fs_symlink(sleep, program), true)
-      local handle, pid = vim.uv.spawn(program, { args = { "30" } }, function() end)
+      expect.equality(vim.uv.fs_symlink(vim.v.progpath, program), true)
+      local args = { "--headless", "--clean", "-n", "-i", "NONE", "--cmd", "sleep 30" }
+      local handle, pid = vim.uv.spawn(program, { args = args }, function() end)
       MiniTest.finally(function()
         if handle then
           handle:kill("sigkill")
