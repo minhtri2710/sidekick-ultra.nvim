@@ -27,6 +27,8 @@ local new_fs_event = vim.uv.new_fs_event
 ---under load) can also carry a write made before the handle started, and closing a real handle on macOS blocks the
 ---loop until FSEvents lets go of it (measured up to 363 ms under load), inside the wait of whatever flush follows.
 ---A held handle keeps what libuv enforces on 0.11 and 0.12: a second close raises, and a closed handle does not start.
+---A real one still starts right after close and refuses from the next loop turn on; the held one refuses at once, which
+---can only fail a watcher that restarts a handle it closed.
 local function hold_fs_events()
   vim.uv.new_fs_event = function()
     local held = {}
@@ -259,6 +261,24 @@ describe("watch", function()
     flush()
     expect.equality(fs_event_handles(), base + 1)
     expect.equality(reloads(file_a, "again"), true)
+  end)
+
+  -- A real handle can still run its callback for a change made just before it was closed: seen on macOS in 10 of 20
+  -- runs on 0.12.7 and 20 of 20 on 0.11.2. The event arrives after stop(), and must change nothing.
+  it("ignores an event the OS delivers to a handle after the last detach closed it", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    local late = vim.tbl_map(function(watcher)
+      return watcher.callback
+    end, vim.tbl_values(started))
+    expect.equality(#late, 1)
+    registry.detach("herdr:claude1")
+    flush()
+    vim.fn.writefile({ "late", "more" }, file_a)
+    late[1](nil, vim.fs.basename(file_a), { change = true })
+    flush()
+    expect.equality(first_line(file_a), "one")
   end)
 
   it("leaves no buffer autocommands behind after the last detach", function()
