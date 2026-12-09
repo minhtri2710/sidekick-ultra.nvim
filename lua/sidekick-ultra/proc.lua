@@ -55,10 +55,18 @@ end
 ---failed and it is exiting) or is gone, and at most after exec.DEFAULT_TIMEOUT_MS. The kernel offers no event for an
 ---exec that an unprivileged reader can wait on, so the condition is polled. Only an empty cmdline with an address
 ---space waits; a zombie, an exiting process and a kernel thread have none (`statm` reads zero) and answer at once.
+---That wait is a vim.wait, which a fast event (a libuv callback) forbids, so a call there is an error on every OS and
+---path, not only mid-exec: call it from vim.schedule.
 ---@param pid integer
 ---@return string? name nil when the process is not visible to this nvim, or on Linux has no argv0 (a zombie, a kernel
 ---   thread), which runs no tool
 function M.name(pid)
+  if vim.in_fast_event() then
+    error(
+      "sidekick-ultra: proc.name cannot run in a fast event (a libuv callback): it may wait for an exec in progress; call it from vim.schedule",
+      2
+    )
+  end
   if exec.LINUX then
     local dir = ("%s/%d/"):format(M.PROC_DIR, pid)
     local argv = read_file(dir .. "cmdline")

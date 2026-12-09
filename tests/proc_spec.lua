@@ -138,6 +138,71 @@ describe("proc", function()
       expect.equality({ proc.name(pid), waits }, { nil, {} })
     end)
 
+    -- proc.name can wait for an exec in progress (vim.wait), which a fast event forbids, so it refuses every call there,
+    -- on every path: a wrong caller fails each time, not only when it lands mid-exec. A real uv timer is the fast event.
+    it("refuses to run in a fast event (a libuv callback), and answers outside one", function()
+      local orig_dir = proc.PROC_DIR
+      proc.PROC_DIR = vim.fn.tempname()
+      local timer = assert(vim.uv.new_timer())
+      MiniTest.finally(function()
+        timer:stop()
+        timer:close()
+        vim.fn.delete(proc.PROC_DIR, "rf")
+        proc.PROC_DIR = orig_dir
+      end)
+      local in_exec, named = 2000000001, 2000000002
+      local function put(pid, file, text)
+        vim.fn.mkdir(("%s/%d"):format(proc.PROC_DIR, pid), "p")
+        local handle = assert(io.open(("%s/%d/%s"):format(proc.PROC_DIR, pid, file), "wb"))
+        handle:write(text)
+        handle:close()
+      end
+      put(in_exec, "cmdline", "")
+      put(in_exec, "statm", "1 0 0 0 0 1 0\n")
+      put(named, "cmdline", "/x/bin/plainstub\0--flag\0")
+      local own = vim.uv.os_getpid()
+      -- { exec.LINUX, pid }: mid-exec and named through PROC_DIR, then the host path off Linux with nvim's own pid.
+      local calls = { { true, in_exec }, { true, named }, { false, own } }
+
+      local outside = {}
+      for i = 2, 3 do
+        exec.LINUX = calls[i][1]
+        table.insert(outside, proc.name(calls[i][2]))
+      end
+      expect.equality(outside, { "plainstub", vim.api.nvim_get_proc(own).name })
+
+      local results
+      timer:start(0, 0, function()
+        local got = {}
+        for _, call in ipairs(calls) do
+          exec.LINUX = call[1]
+          local ok, err = pcall(proc.name, call[2])
+          table.insert(got, { ok = ok, err = tostring(err) })
+        end
+        results = got
+      end)
+      expect.equality(
+        vim.wait(1000, function()
+          return results ~= nil
+        end),
+        true
+      )
+      -- Each case with its error text, so a failure shows what every call did.
+      local function refused(res)
+        return {
+          ok = res.ok,
+          refused = res.err:find("proc.name", 1, true) ~= nil and res.err:find("fast event", 1, true) ~= nil,
+          err = res.err,
+        }
+      end
+      expect.equality(
+        vim.tbl_map(refused, results),
+        vim.tbl_map(function(res)
+          return { ok = false, refused = true, err = res.err }
+        end, results)
+      )
+    end)
+
     -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc. The program is a link to
     -- this nvim, which does not care what it is called (sleep can be a multicall binary that does). Unix only: Windows
     -- has no 15-byte name, and a symlink there needs a privilege, so the row is not registered there.
