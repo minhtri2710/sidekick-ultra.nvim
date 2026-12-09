@@ -12,6 +12,28 @@ local BOUND_MS = 60000
 
 local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
 
+-- DIAG(windows): temporary, removed before merge.
+local diag_n = 0
+local function diag(fmt, ...)
+  vim.uv.fs_write(2, ("DIAG " .. fmt .. "\n"):format(...))
+end
+local function diag_cb(label)
+  return function(err, filename, events)
+    diag_n = diag_n + 1
+    if diag_n <= 60 then
+      diag(
+        "cb[%s] #%d err=%s filename=%s events=%s",
+        label,
+        diag_n,
+        tostring(err),
+        vim.inspect(filename),
+        vim.inspect(events, { newline = " ", indent = "" })
+      )
+    end
+  end
+end
+local diag_handles = {}
+
 ---Directories the watcher started a handle on -> file name -> how often the watcher's callback ran for it.
 ---@type table<string, table<string, integer>>
 local seen = {}
@@ -30,11 +52,13 @@ local function spy()
     local spied = {}
     function spied:start(dir, flags, callback)
       local rc = handle:start(dir, flags, function(err, filename, events)
+        diag_cb("watcher")(err, filename, events)
         callback(err, filename, events)
         if filename then
           seen[dir][filename] = (seen[dir][filename] or 0) + 1
         end
       end)
+      diag("watcher start rc=%s dir=%q", tostring(rc), dir)
       if rc == 0 then
         seen[dir] = {}
       end
@@ -77,8 +101,31 @@ describe("watch, on the operating system's file events", function()
     vim.fn.mkdir(dir, "p")
     file, probe = dir .. "/one.txt", dir .. "/probe.txt"
     vim.fn.writefile({ "one" }, file)
+    diag("TEMP=%s tempname-resolved=%q realpath=%s", tostring(vim.env.TEMP), dir, vim.inspect(vim.uv.fs_realpath(dir)))
+    local forms = { backslash = (dir:gsub("/", "\\")), realpath = vim.uv.fs_realpath(dir) }
+    for label, path in pairs(forms) do
+      local h = new_fs_event()
+      local rc, e = h:start(path, {}, diag_cb(label))
+      diag("control %s start rc=%s err=%s path=%q", label, tostring(rc), tostring(e), path)
+      table.insert(diag_handles, h)
+    end
   end)
   after_each(function()
+    for _, h in ipairs(diag_handles) do
+      h:close()
+    end
+    diag_handles = {}
+    diag("seen=%s", vim.inspect(seen, { newline = " ", indent = "" }))
+    diag(
+      "callbacks total=%d timers=%s",
+      diag_n,
+      vim.inspect(
+        vim.tbl_map(function(t)
+          return { active = t:is_active(), closing = t:is_closing() }
+        end, timers),
+        { newline = " ", indent = "" }
+      )
+    )
     registry.reset()
     watch.setup(false)
     vim.cmd("silent! %bwipeout!")
@@ -89,6 +136,7 @@ describe("watch, on the operating system's file events", function()
     vim.cmd("silent edit " .. vim.fn.fnameescape(file))
     registry.attach(fake.session("herdr", "claude"))
     fake.flush()
+    diag("bufname=%q dirname=%q", vim.api.nvim_buf_get_name(0), vim.fs.dirname(file))
     -- One handle, on the file's directory, named as vim.fs.dirname names it (forward slashes on Windows).
     local dir = vim.fs.dirname(file)
     expect.equality(vim.tbl_keys(seen), { dir })
