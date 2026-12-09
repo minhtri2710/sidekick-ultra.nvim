@@ -143,6 +143,25 @@ jobs:
           $want = '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed'
           if ($got -ne $want) { throw "nvim-win64.zip 0.12.6 has sha256 $got, expected $want" }
           Expand-Archive $zip "$env:RUNNER_TEMP\nvim-0.12.6"
+      # The fetch must not need unzip: windows-latest images from 20261207 have none, and a job lands on an older or a
+      # newer image as GitHub rolls them out. An unzip first on PATH that fails and leaves a mark makes every image one
+      # without unzip, and keeps it so. A fresh copy of the tree has no fetched floor, so the script fetches and unpacks.
+      - name: Fetch the floor Neovim without unzip
+        shell: bash
+        run: |
+          stub=$(cygpath -u "$RUNNER_TEMP")/no-unzip
+          copy=$(cygpath -u "$RUNNER_TEMP")/floor-no-unzip
+          mkdir -p "$stub" "$copy"
+          printf '#!/bin/sh\ntouch "%s/called"\necho "unzip must not be called" >&2\nexit 1\n' "$stub" >"$stub/unzip"
+          chmod 755 "$stub/unzip"
+          git archive HEAD | tar -x -C "$copy"
+          floor=$(PATH="$stub:$PATH" sh "$copy/scripts/nvim-floor")
+          if [ -e "$stub/called" ]; then
+            echo "scripts/nvim-floor called unzip" >&2
+            exit 1
+          fi
+          "$floor" --version >"$stub/version"
+          head -n 1 "$stub/version"
       # The floor comes from scripts/nvim-floor, as make test-floor gets it elsewhere.
       - name: Fetch the floor Neovim
         shell: bash
