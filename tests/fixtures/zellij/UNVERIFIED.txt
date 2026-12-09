@@ -22,6 +22,13 @@ Seen live and relied on, with no fixture of their own:
   Socket files are named by a hash under ZELLIJ_SOCKET_DIR/contract_version_1/, not by the session name.
   No session: `list-sessions` exits 1 with "No active zellij sessions found." A missing session: exit 1 with
   "Session 'S' not found." (0.46.1 adds the active sessions).
+  An exited (resurrectable) session (0.46.1, session_serialization on, kill-session; tests/live/zellij.sh,
+  live-zellij-run2.log of 2026-12-09): `list-sessions -n` exits 0 with "skulive-x [Created 5s ago] (EXITED - attach
+  to resurrect)", and `list-sessions -n -s` exits 0 with the bare name "skulive-x", nothing on stderr. list-panes on it
+  exits 1 with nothing on stdout; stderr is "Session 'skulive-x' not found. The following sessions are active:" and
+  "skulive" while another session runs, and "There is no active session!" when none does (as for any name when no
+  server runs). Both mean the session has no server; the backend skips it in list and is_running is false. list-panes
+  does not resurrect it: list-sessions shows it EXITED after discovery.
   A stub started as `exec -a <name> /bin/dd`, a tool typed into a shell pane, and a tool started with env all show
   their own name as argv0 of pane_command; a python script stub shows "Python", a node one "node".
   With no client attached, is_focused is never cleared on the pane focus left; the backend does not read it.
@@ -35,6 +42,3 @@ Still unverified (tests/live/zellij.sh must settle each):
   focus-pane-id for a pane in another tab
                            is_focused moves inside that tab, but list-tabs flags no tab active with no client attached,
                            so that the visible tab switches is not shown.
-  list-panes on an exited (resurrectable) session
-                           `list-sessions -s` may name it; the backend skips it only on exit 1 with
-                           "Session '...' not found".
