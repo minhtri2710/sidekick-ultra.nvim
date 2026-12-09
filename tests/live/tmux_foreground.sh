@@ -203,11 +203,10 @@ local function run()
     tmux = { socket = sock },
     tools = {
       plain = { cmd = { "plainstub" } },
-      -- Which tool runs is not what this run checks. nvim reads the kernel's 15-byte name on Linux and the whole name
-      -- on macOS, so the prefix matches both.
-      long = { cmd = { "averyverylongtoolname" }, is_proc = "^averyverylongto" },
-      -- nvim reads argv0 (foo) on macOS and the file name on Linux.
-      aliased = { cmd = { "aliasstub" }, is_proc = [[^\(aliasstub\|foo\)$]] },
+      -- The default is_proc: the whole name, which the kernel cuts at 15 bytes on Linux; proc.name reads argv0 there.
+      long = { cmd = { "averyverylongtoolname" } },
+      -- proc.name reads argv0 (foo) on macOS and on Linux.
+      aliased = { cmd = { "aliasstub" }, is_proc = "^foo$" },
       titled = { cmd = { "titled" }, is_proc = "^titled tool$" },
       started = { cmd = { "startstub" }, is_proc = "^plainstub$" },
       npxtool = { cmd = { "npx", "toolstub" }, is_proc = "^toolstub$" },

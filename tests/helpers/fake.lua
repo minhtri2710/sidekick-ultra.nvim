@@ -1,10 +1,10 @@
 ---Fake backends and session records for specs. Nothing here runs an external command.
 local M = {}
 
----Name of this nvim process as `nvim_get_proc` reports it, so a session recorded with it counts as running.
+---Name of this nvim process as `proc.name` reads it, so a session recorded with it counts as running.
 function M.self_proc()
   local pid = vim.uv.os_getpid()
-  return pid, vim.api.nvim_get_proc(pid).name
+  return pid, require("sidekick-ultra.proc").name(pid)
 end
 
 ---@param backend string
