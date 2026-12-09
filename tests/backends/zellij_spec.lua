@@ -118,8 +118,12 @@ describe("zellij backend", function()
     vim.uv.hrtime = function()
       return clock * 1e6
     end
+    -- A negative timeout raises, as it does on 0.12.7 (0.11.2 raises from -1 down).
     vim.wait = function(ms)
       table.insert(waits, ms)
+      if ms < 0 then
+        error("timeout must be >= 0")
+      end
       clock = clock + ms
       return true
     end
@@ -780,6 +784,76 @@ describe("zellij backend", function()
         ends_at_deadline(0)
       end
     )
+
+    -- vim.wait truncates its timeout to whole ms: a sleep under 1 ms returns at once (measured: wait(0.3) and wait(0.9)
+    -- take about 0.01 ms on 0.11.2 and 0.12.7), so the last steps before the deadline would read the pane back to back.
+    ---The waits that are not a whole number of ms, or are under 1 ms.
+    local function not_whole_ms()
+      return vim.tbl_filter(function(ms)
+        return ms < 1 or ms ~= math.floor(ms)
+      end, waits)
+    end
+
+    it("never sleeps under 1 ms, even when each answer takes a fraction of a ms", function()
+      local r = routes(" /bin/sh")
+      r[PANES_A] = timed({ with_command("node script.js") }, 0.3)
+      rec = record(r)
+      local session, err = start()
+      expect.equality(session, nil)
+      bound_error_names_everything(err)
+      polled_in_order()
+      expect.equality(not_whole_ms(), {})
+      -- Every sleep is a whole ms: on this clock, which moves only by the sleeps asked for, the wait ends less than
+      -- 1 ms after its deadline.
+      expect.equality(clock >= WAIT_MS and clock < WAIT_MS + 1, true)
+    end)
+
+    -- Only the step that reaches the deadline is cut short. Rounding a step down (floor, or to nearest for a leftover
+    -- under half a ms) leaves a fraction of a ms before the deadline, so one more poll and a 1 ms sleep follow it. Each
+    -- answer here costs 0.125 ms (exact in binary): the step before the deadline has 31.875 ms left.
+    it("cuts only the last sleep short of the schedule, with no extra poll right before the deadline", function()
+      local r = routes(" /bin/sh")
+      r[PANES_A] = timed({ with_command("node script.js") }, 0.125)
+      rec = record(r)
+      local session, err = start()
+      expect.equality(session, nil)
+      bound_error_names_everything(err)
+      local schedule = helper.start_sleeps(#waits)
+      local cut = {}
+      for i, ms in ipairs(waits) do
+        if ms ~= schedule[i] then
+          table.insert(cut, { i, ms })
+        end
+      end
+      expect.equality(cut, { { #waits, 32 } })
+    end)
+
+    -- The clock can pass the deadline between the check and the sleep (a GC pause, a descheduled process): the time
+    -- left is then below 0, and vim.wait raises on a negative timeout. Here the first clock read after a late poll (the
+    -- deadline check) still sees time left, and the next (the sleep's) sees the deadline 1.5 ms gone.
+    it("sleeps 1 ms and ends with its bound error when the clock passes the deadline right before a sleep", function()
+      local poll = timed({ with_command("node script.js") })
+      local armed, jumped = false, false
+      vim.uv.hrtime = function()
+        local at = clock
+        if armed and not jumped then
+          jumped, clock = true, WAIT_MS + 1.5
+        end
+        return at * 1e6
+      end
+      local r = routes(" /bin/sh")
+      r[PANES_A] = function(n)
+        armed = armed or clock >= WAIT_MS - 100
+        return poll(n)
+      end
+      rec = record(r)
+      local session, err = start()
+      expect.equality(session, nil)
+      bound_error_names_everything(err)
+      expect.equality(jumped, true)
+      expect.equality(not_whole_ms(), {})
+      expect.equality(waits[#waits], 1)
+    end)
 
     it("starts no poll after the deadline when the answers themselves are slow", function()
       local r = routes(" /bin/sh")
