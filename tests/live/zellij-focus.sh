@@ -35,12 +35,6 @@ R=/tmp/sku-live-zellij-focus
 S=skufocus
 here=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$here/../.." && pwd -P)
-case "$REPO" in
-  *[!A-Za-z0-9/._-]*)
-    echo "refusing: repo path has characters that cannot be typed into a pane shell safely: $REPO" >&2
-    exit 2
-    ;;
-esac
 
 say() { printf '+ %s\n' "$*" >&2; }
 die() {
@@ -53,16 +47,31 @@ NVIM=$(command -v nvim) || die "preflight: nvim is not on PATH"
 SCRIPT=/usr/bin/script
 case "$ZBIN" in */tests/bin/*) die "preflight: zellij resolves to a test stub: $ZBIN" ;; esac
 [ -x "$SCRIPT" ] || die "preflight: $SCRIPT is not executable"
+command -v pgrep >/dev/null || die "preflight: pgrep is not on PATH"
 [ -e "$R" ] && die "preflight: $R already exists; remove it yourself after looking at it"
 
 CREATED=0
 CLIENT_PID=
 ISO_PATH="$R/bin:/usr/bin:/bin"
 USER_NAME=$(id -un) || die "preflight: id -un failed"
+# These go unquoted into shell command lines: the client's (run by script(1)) and the one typed into a pane.
+for word in "$REPO" "$ZBIN" "$NVIM" "$USER_NAME"; do
+  case "$word" in
+    *[!A-Za-z0-9/._-]*)
+      echo "refusing: '$word' has characters that cannot go into a shell command line safely" >&2
+      exit 2
+      ;;
+  esac
+done
+# A UTF-8 locale the system has: a minimal Linux has C.UTF-8 and not en_US.UTF-8; macOS has en_US.UTF-8.
+case "$(uname -s)" in
+  Linux) LOCALE=C.UTF-8 ;;
+  *) LOCALE=en_US.UTF-8 ;;
+esac
 # The allowlist environment of every zellij call, the client and nvim, as in tests/live/zellij.sh: plain words only.
 Z_ENV="-i HOME=$R/home TMPDIR=$R/tmp XDG_CONFIG_HOME=$R/xdg/config XDG_DATA_HOME=$R/xdg/data
   XDG_STATE_HOME=$R/xdg/state XDG_CACHE_HOME=$R/xdg/cache ZELLIJ_SOCKET_DIR=$R/sock PATH=$ISO_PATH
-  USER=$USER_NAME LOGNAME=$USER_NAME LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/sh"
+  USER=$USER_NAME LOGNAME=$USER_NAME LANG=$LOCALE TERM=xterm-256color SHELL=/bin/sh"
 # shellcheck disable=SC2086,SC2116
 Z_WORDS=$(echo $Z_ENV)
 
@@ -237,12 +246,19 @@ done
 echo "panes: nvim=terminal_$PANE_N claude=terminal_$PANE_A codex=terminal_$PANE_B"
 
 # The client. script(1) gives it a pseudo-terminal; with a pipe on script's stdin the pty has no size, so stty sets one.
-# Its keyboard is the FIFO, held open on fd 8 so that cat never reads end-of-file.
+# Its keyboard is the FIFO, held open on fd 8 so that cat never reads end-of-file. script(1) takes its arguments in two
+# forms: util-linux runs `$SHELL -c CMD` from -c and takes the file last, and needs -f to flush the typescript after
+# each write (the checks read it while it grows); macOS (BSD) takes the file, then the command and its arguments. Every
+# word of CLIENT_CMD is plain (the allowlist and the checks above), so the one sh -c string serves both forms.
+CLIENT_CMD="stty rows 40 cols 140; exec env $Z_WORDS $ZBIN --config-dir $R/config --data-dir $R/data attach $S"
 mkfifo "$R/keys"
-say script -q "$R/out/screen" ... zellij attach "$S"
-cat "$R/keys" | "$SCRIPT" -q "$R/out/screen" /bin/sh -c \
-  "stty rows 40 cols 140; exec env $Z_WORDS $ZBIN --config-dir $R/config --data-dir $R/data attach $S" \
-  >/dev/null 2>&1 &
+if "$SCRIPT" --version 2>/dev/null | grep -q util-linux; then
+  say script -q -f -c "..." "$R/out/screen" "(util-linux; zellij attach $S)"
+  cat "$R/keys" | SHELL=/bin/sh "$SCRIPT" -q -f -c "$CLIENT_CMD" "$R/out/screen" >/dev/null 2>&1 &
+else
+  say script -q "$R/out/screen" /bin/sh -c "..." "(BSD; zellij attach $S)"
+  cat "$R/keys" | "$SCRIPT" -q "$R/out/screen" /bin/sh -c "$CLIENT_CMD" >/dev/null 2>&1 &
+fi
 SCRIPT_PID=$!
 exec 8>"$R/keys"
 # "<client id> <pane>" per attached client.
@@ -256,7 +272,11 @@ until [ -n "$CLIENT_PID" ] && [ "$(clients | awk '{ print $2 }')" = "terminal_$P
   sleep 0.5
   CLIENT_PID=$(pgrep -P "$SCRIPT_PID" 2>/dev/null) || CLIENT_PID=
 done
-[ "$(ps -o comm= -p "$CLIENT_PID")" = "$ZBIN" ] || die "setup: pid $CLIENT_PID under script is not $ZBIN"
+# argv[0] of the client, which env ran by its path. Not comm: on Linux that is the name cut to 15 bytes, not the path.
+client_argv0() {
+  ps -o args= -p "$CLIENT_PID" | awk '{ print $1 }'
+}
+[ "$(client_argv0)" = "$ZBIN" ] || die "setup: pid $CLIENT_PID under script is not $ZBIN"
 echo "client: pid $CLIENT_PID (script pid $SCRIPT_PID)"
 
 fail=0
@@ -357,7 +377,7 @@ outside outside "$PANE_B" codex
 sleep 1
 after_focus gate outside "$PANE_B" sku-codex "$off"
 
-[ "$(ps -o comm= -p "$CLIENT_PID")" = "$ZBIN" ] || flunk "the client exited during the run"
+[ "$(client_argv0)" = "$ZBIN" ] || flunk "the client exited during the run"
 
 # --- report ----------------------------------------------------------------------------------------------------
 for phase in observe inside outside; do
