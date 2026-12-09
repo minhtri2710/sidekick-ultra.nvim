@@ -21,6 +21,12 @@
 #     `capture` (each with exit code and stderr), recorded pid and the plugin's liveness answer are printed before and
 #     after, with `before quit valid=` and, after quit, whether the block id is still in the session's `session.view`
 #     (`unknown` when that read failed).
+#   SCRIPT: three interpreter blocks in the agents session: a python script file ($ROOT/bin/pyagent, shebang
+#     /usr/bin/python3), `/usr/bin/python3 -c CODE` and `node -e CODE` (absolute node, SKU_NODE_BIN or the host's), each
+#     looping on stdin. For each, rex's `process` foreground fields name, argv0, path, invoked_path and script (or
+#     `script absent`) are printed; the driver logs every name the backend tests for a tool (an is_proc spy that answers
+#     no) and every `ps` call it makes, by pid. The checks: discovery finds the script file as tool pyagent and lists
+#     neither the -c nor the -e block.
 # The binary is printed with its sha256 before the first exec and again at the end. SKU_REX_SHA256, when set, is the
 # expected hash: a mismatch refuses before any exec. A hash that changed during the run prints `EVIDENCE MIXED`.
 #
@@ -87,6 +93,9 @@ if [ -n "${SKU_REX_SHA256:-}" ] && [ "$SKU_REX_SHA256" != "$REX_SHA" ]; then
   exit 1
 fi
 NVIM=$(command -v nvim) || { echo "refusing: nvim not found" >&2; exit 1; }
+NODE=${SKU_NODE_BIN:-$(command -v node || true)}
+[ -n "$NODE" ] && [ -x "$NODE" ] || { echo "refusing: node not found (set SKU_NODE_BIN)" >&2; exit 1; }
+[ -x /usr/bin/python3 ] || { echo "refusing: /usr/bin/python3 not executable" >&2; exit 1; }
 command -v jq >/dev/null || { echo "refusing: jq not found" >&2; exit 1; }
 
 # Preflight: the socket must lie under the root.
@@ -142,6 +151,21 @@ EOF
 # A line `quit` ends the stub with exit code 7. Only HL13 types it, and only into its own second codex block.
 make_stub claude
 make_stub codex
+# SCRIPT: a tool installed as a python script file, and the code that the -c and -e blocks run. Each prints a banner
+# and echoes every stdin line.
+cat >"$ROOT/bin/pyagent" <<'EOF'
+#!/usr/bin/python3
+import sys
+print("stub pyagent ready", flush=True)
+for line in sys.stdin:
+    print("got: " + line.rstrip("\n"), flush=True)
+EOF
+chmod 755 "$ROOT/bin/pyagent"
+PY_CODE='import sys
+print("stub pyc ready", flush=True)
+for line in sys.stdin:
+    print("got: " + line.rstrip(), flush=True)'
+NODE_CODE='console.log("stub nodee ready"); process.stdin.on("data", (d) => process.stdout.write("got: " + d))'
 
 # Refuse unless the stubs exist: claude and codex must be regular executable files, written above, at the absolute paths
 # $ROOT/bin/claude and $ROOT/bin/codex. rex runs block commands through the user's login shell, which gets the ISO_ENV
@@ -229,6 +253,34 @@ AGENTS_SID=$(printf '%s' "$created" | jq -er '.session_id')
 CLAUDE_BLOCK=$(printf '%s' "$created" | jq -er '.initial_windows[0].block_ids[0]')
 created=$(rexc window new -s "$AGENTS_SID" codex -c "$ROOT/work" --focus=false --json -- "$ROOT/bin/codex")
 CODEX_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" pyagent -c "$ROOT/work" --focus=false --json -- "$ROOT/bin/pyagent")
+PY_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" pyc -c "$ROOT/work" --focus=false --json -- /usr/bin/python3 -c "$PY_CODE")
+PYC_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" nodee -c "$ROOT/work" --focus=false --json -- "$NODE" -e "$NODE_CODE")
+NODEE_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+
+# SCRIPT: wait until each interpreter block shows its banner, then print what rex reports for its foreground.
+script_evidence() { # <label> <block> <banner>
+  local screen=
+  for _ in $(seq 1 40); do
+    screen=$(rexc capture -s "$AGENTS_SID" -b "$2" --trim 2>/dev/null || true)
+    case $screen in *"$3"*) break ;; esac
+    sleep 0.25
+  done
+  echo "EVIDENCE SCRIPT: $1 block $2 screen: $(printf '%s' "$screen" | tr '\n' '|')"
+  rexc block call -s "$AGENTS_SID" -b "$2" process >"$ROOT/out/process-$1.json" || true
+  jq -r --arg l "$1" '"EVIDENCE SCRIPT: \($l) foreground pid=\(.foreground.pid) name=\(.foreground.name | tojson)"
+    + " argv0=\(.foreground.argv0 | tojson) path=\(.foreground.path | tojson)"
+    + " invoked_path=\(.foreground.invoked_path | tojson) "
+    + (if (.foreground | type == "object") and (.foreground | has("script"))
+       then "script=\(.foreground.script | tojson)" else "script absent" end)
+    + "; keys=\(.foreground | keys? | join(","))"' "$ROOT/out/process-$1.json" ||
+    echo "EVIDENCE SCRIPT: $1 process read failed"
+}
+script_evidence pyagent "$PY_BLOCK" "stub pyagent ready"
+script_evidence pyc "$PYC_BLOCK" "stub pyc ready"
+script_evidence nodee "$NODEE_BLOCK" "stub nodee ready"
 
 # The driver runs inside a rex block, so TERM_PROGRAM and REX_BLOCK are set for `inside()` and `start`.
 cat >"$ROOT/driver.lua" <<EOF
@@ -311,7 +363,19 @@ local function main()
     tmux = { enabled = false },
     zellij = { enabled = false },
     rex = { bin = REX, server = SOCK },
-    tools = { claude = { cmd = { ROOT .. "/bin/claude" } }, codex = { cmd = { ROOT .. "/bin/codex" } } },
+    tools = {
+      claude = { cmd = { ROOT .. "/bin/claude" } },
+      codex = { cmd = { ROOT .. "/bin/codex" } },
+      pyagent = { cmd = { ROOT .. "/bin/pyagent" } },
+      -- SCRIPT: a spy, last in name order, that logs every name the backend tests for a tool and matches none.
+      zz_probe = {
+        cmd = { ROOT .. "/bin/zz_probe" },
+        is_proc = function(info)
+          log("EVIDENCE SCRIPT: tested pid=%s cmd=%s", tostring(info.pid), vim.inspect(info.cmd))
+          return false
+        end,
+      },
+    },
   })
   local registry = require("sidekick-ultra.registry")
   local rex = assert(registry.backend("rex"), "rex backend not registered")
@@ -322,6 +386,10 @@ local function main()
   local run = exec.run
   exec.run = function(argv, opts)
     local res, run_err = run(argv, opts)
+    if argv[1] == "ps" then
+      -- SCRIPT: the backend read a command line with ps (its output is not logged).
+      log("EVIDENCE SCRIPT: ps for pid %s: exit %s", tostring(argv[#argv]), res and tostring(res.code) or "error")
+    end
     if argv[5] == "split" then
       hl5("plugin start", argv[7], res and res.stdout or "") -- split -s SID
     end
@@ -542,6 +610,9 @@ started_block_unfocused() {
 check "inside() true in the nvim block" log_has "inside=true"
 check "discover lists the claude block" log_has "discovered rex:$CLAUDE_BLOCK tool=claude"
 check "discover lists the codex block" log_has "discovered rex:$CODEX_BLOCK tool=codex"
+check "discover lists the python script file block as pyagent" log_has "discovered rex:$PY_BLOCK tool=pyagent"
+check "discover does not list the python -c block" log_lacks "discovered rex:$PYC_BLOCK "
+check "discover does not list the node -e block" log_lacks "discovered rex:$NODEE_BLOCK "
 check "attach" log_has "attach: ok"
 check "send" log_has "send: ok"
 check "claude screen was captured before submit" log_has "claude_after_send: exit 0"
