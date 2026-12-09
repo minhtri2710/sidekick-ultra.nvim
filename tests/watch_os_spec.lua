@@ -124,4 +124,63 @@ describe("watch, on the operating system's file events", function()
     settle()
     expect.equality(vim.api.nvim_buf_get_lines(vim.fn.bufnr(file), 0, 1, false), { "edited" })
   end)
+
+  -- A user's path can hold an 8.3 short name (C:\Users\RUNNER~1), and the watcher then starts its handle on it. libuv
+  -- names a file under such a handle by the long path cut at the short path's length ("88\one.txt"); the watcher ignores
+  -- the name, so the file must still reload. 8.3 names exist only on Windows.
+  if vim.fn.has("win32") == 1 then
+    it("reloads a buffer opened under an 8.3 short path when the OS reports an edit of its file", function()
+      -- The short form (GetShortPathNameW) of the long directory, whatever TEMP looks like.
+      local short = vim.fn.fnamemodify(vim.fs.dirname(file), ":8")
+      local sfile, sprobe = short .. "/one.txt", short .. "/probe.txt"
+      -- The path opened really is a short one: a component is an 8.3 alias, and it is not the file's real name.
+      expect.equality(
+        vim.iter(vim.split(vim.fs.normalize(sfile), "/")):any(function(part)
+          return part:find("~%d") ~= nil
+        end),
+        true
+      )
+      expect.no_equality(vim.fs.normalize(assert(vim.uv.fs_realpath(sfile))), vim.fs.normalize(sfile))
+      vim.cmd("silent edit " .. vim.fn.fnameescape(sfile))
+      registry.attach(fake.session("herdr", "claude"))
+      fake.flush()
+      -- The handle is on the short directory.
+      local dir = vim.fs.dirname(sfile)
+      expect.equality(vim.tbl_keys(seen), { dir })
+      local events = seen[dir]
+      ---How often the watcher's callback ran for `name`, under the cut names libuv gives on this handle.
+      local function count(name)
+        local n = 0
+        for reported, times in pairs(events) do
+          if vim.fs.basename(reported) == name then
+            n = n + times
+          end
+        end
+        return n
+      end
+      expect.equality(
+        vim.wait(BOUND_MS, function()
+          if count("probe.txt") > 0 then
+            return true
+          end
+          vim.fn.writefile({ "probe" }, sprobe)
+          return false
+        end, 20),
+        true
+      )
+      settle()
+      for reported in pairs(events) do
+        events[reported] = nil
+      end
+      vim.fn.writefile({ "edited", "more" }, sfile)
+      expect.equality(
+        vim.wait(BOUND_MS, function()
+          return count("one.txt") > 0
+        end, 1),
+        true
+      )
+      settle()
+      expect.equality(vim.api.nvim_buf_get_lines(vim.fn.bufnr(sfile), 0, 1, false), { "edited" })
+    end)
+  end
 end)
