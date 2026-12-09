@@ -162,9 +162,10 @@ function M.env_pairs(vars)
   end, keys)
 end
 
----Whether nvim runs on Windows, read once: the one platform flag the plugin reads. Specs set it to reach the other
----platform's path.
+---Whether nvim runs on Windows, and on Linux, each read once: the platform flags the plugin reads. Specs set them to
+---reach another platform's path.
 M.WINDOWS = vim.fn.has("win32") == 1
+M.LINUX = vim.uv.os_uname().sysname == "Linux"
 
 ---The words that put `vars` in front of a command: `/usr/bin/env K=V ...`, nothing when `vars` is empty. For a CLI that
 ---has no environment flag. Windows has no /usr/bin/env, so there a non-empty `vars` is a `backend_error`.

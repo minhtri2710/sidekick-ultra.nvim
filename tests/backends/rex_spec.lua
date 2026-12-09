@@ -18,7 +18,7 @@ local fixture = helper.fixtures("rex", ".json")
 -- Where the Rex app keeps its CLI; `available()` tries it when `rex` is neither configured nor on PATH.
 local BUNDLE = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
----A process fixture whose foreground pid is this nvim, so `nvim_get_proc` finds it.
+---A process fixture whose foreground pid is this nvim, so `proc.name` finds it.
 ---@param name string
 ---@param patch? fun(fg: table)
 ---@return string

@@ -2,7 +2,8 @@
 # Live run of the tmux backend's foreground rule, on macOS or Linux, against a private tmux server and stub programs.
 # Not part of make check. Needs SKU_LIVE=1, SKU_NODE (the absolute path of a node binary, with npx beside it or on PATH),
 # SKU_BASH (the absolute path of a bash binary that still runs when copied: macOS kills a copy of /bin/bash, so give it
-# Homebrew's there) and SKU_FISH (the absolute path of a fish binary).
+# Homebrew's there) and SKU_FISH (the absolute path of a fish binary). SKU_LIVE_LANG, when set, is the LANG of every
+# tmux client and of nvim (one word); unset, they get no LANG, LC_ALL or LC_CTYPE.
 #
 # A pane is a session only while the matched process is the pane's foreground program. tmux names a pane's program
 # differently per platform (on Linux argv[0] of the foreground group's leader, cut at the first space; on macOS the
@@ -84,20 +85,17 @@ if [ "$OS" = Darwin ]; then
 fi
 [ -e "$R" ] && die "$R already exists; remove it yourself after looking at it"
 
-# tmux on Linux prints a list's tab separators as "_" unless the client's locale is UTF-8. C.UTF-8 is the UTF-8 locale a
-# minimal Linux has; macOS has en_US.UTF-8.
-case "$(uname -s)" in
-  Linux) LOCALE=C.UTF-8 ;;
-  *) LOCALE=en_US.UTF-8 ;;
-esac
-
 CREATED=0
 MNT=
 SOCK="$R/tmux.sock"
 ISO_PATH="$R/bin:/usr/bin:/bin"
 USER_NAME=$(id -un)
 # npm runs offline from its own cache under the root: the npx row runs a bin from $R/work/node_modules only.
-TM_ENV="-i HOME=$R/home TMPDIR=$R/tmp TMUX_TMPDIR=$R/tmp PATH=$ISO_PATH LANG=$LOCALE TERM=xterm-256color
+# No UTF-8 locale on purpose: no LANG, or LANG=$SKU_LIVE_LANG when that is set (C, say). A tmux client whose locale is
+# not UTF-8 prints every tab of a list as "_" unless it is given -u, which the backend passes; the run checks that too.
+LANG_WORD=
+[ -z "${SKU_LIVE_LANG:-}" ] || LANG_WORD="LANG=$SKU_LIVE_LANG"
+TM_ENV="-i HOME=$R/home TMPDIR=$R/tmp TMUX_TMPDIR=$R/tmp PATH=$ISO_PATH $LANG_WORD TERM=xterm-256color
   SHELL=/bin/sh USER=$USER_NAME LOGNAME=$USER_NAME npm_config_cache=$R/npmcache npm_config_offline=true
   npm_config_update_notifier=false"
 
@@ -239,11 +237,10 @@ local function run()
     tmux = { socket = sock },
     tools = {
       plain = { cmd = { "plainstub" } },
-      -- Which tool runs is not what this run checks. nvim reads the kernel's 15-byte name on Linux and the whole name
-      -- on macOS, so the prefix matches both.
-      long = { cmd = { "averyverylongtoolname" }, is_proc = "^averyverylongto" },
-      -- nvim reads argv0 (foo) on macOS and the file name on Linux.
-      aliased = { cmd = { "aliasstub" }, is_proc = [[^\(aliasstub\|foo\)$]] },
+      -- The default is_proc: the whole name, which the kernel cuts at 15 bytes on Linux; proc.name reads argv0 there.
+      long = { cmd = { "averyverylongtoolname" } },
+      -- proc.name reads argv0 (foo) on macOS and on Linux.
+      aliased = { cmd = { "aliasstub" }, is_proc = "^foo$" },
       titled = { cmd = { "titled" }, is_proc = "^titled tool$" },
       started = { cmd = { "startstub" }, is_proc = "^plainstub$" },
       npxtool = { cmd = { "npx", "toolstub" }, is_proc = "^toolstub$" },
@@ -462,6 +459,7 @@ for pair in main=$MAIN_PANE $PANES; do
   case "${pair#*=}" in %[0-9]*) ;; *) die "could not read a pane id from tmux: '$pair'" ;; esac
 done
 echo "platform: $(uname -sr), $("$TMUX_BIN" -V), $("$NVIM" --version | head -n 1), node $("$NODE_BIN" --version)"
+echo "locale: LANG=${SKU_LIVE_LANG:-(unset)}, no LC_ALL or LC_CTYPE"
 echo "panes: $PANES"
 sleep 4
 # The job of each shell row: the plainstub below the pane's shell.

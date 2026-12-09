@@ -48,6 +48,27 @@ PR_SET_DUMPABLE 0, run without CAP_SYS_PTRACE). The pane was started with -c $R/
 With the list field cut to #{pane_current_path}, the same run fails on both platforms: list() refuses the empty field,
 so no pane of the server is a session.
 
+A program name longer than 15 bytes: proc.name reads argv0's basename from /proc/<pid>/cmdline on Linux, so the long row
+of tests/live/tmux_foreground.sh runs with the default is_proc (live run of 2026-12-09, tmux 3.8, Linux in ubuntu:26.04
+and macOS). At main the Linux run printed `FAIL long is a session`; with the fix both printed
+`PASS long is a session` and `LIVE tmux foreground: all checks passed`. The aliased row, `exec -a foo`, now has
+is_proc "^foo$" and printed `PASS aliased is a session` on both; at main Linux printed `FAIL aliased is a session`
+(the kernel's name there is the file's, not foo).
+  a process with an empty cmdline (a zombie, a kernel thread)
+                            spec only, not reproducible live: no such process is a pane's foreground program in the
+                            live run; proc_spec pins that it has no name.
+
+The client's locale (live run of 2026-12-09, tmux 3.8 on macOS and Linux): without -u a client with LANG=C or no
+locale prints each tab as "_", and with -u a real tab:
+  -- LANG=C tmux (no -u) list-panes -a -F '#{pane_id}<TAB>#{session_name}<TAB>#{pane_dead}' | od -c
+  0000000   %   0   _   m   a   i   n   _   0  \n
+  -- LANG=C tmux -u list-panes -a -F '#{pane_id}<TAB>#{session_name}<TAB>#{pane_dead}' | od -c
+  0000000   %   0  \t   m   a   i   n  \t   0  \n
+The backend passes -u on every call; the foreground live run, which now runs with no UTF-8 locale, passes with LANG=C
+on both and with LANG unset on Linux (red before: "tmux printed an unexpected pane list"). On macOS a run with LANG
+unset passes before and after: nvim sets LANG=en_US.UTF-8 for itself and its children when none is set, so the client
+is UTF-8 anyway.
+
 Malformed on purpose: list_panes_bad_fields.txt, list_panes_bad_id.txt, list_panes_bad_pid.txt,
 list_panes_tab_in_path.txt (a path holding a tab), list_panes_empty.txt.
 
