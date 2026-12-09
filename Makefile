@@ -3,8 +3,13 @@
 fmt:
 	stylua --check lua tests
 
+# shellcheck at warning and above on every shell script: a real defect (as SC2337, a pipe's status under pipefail)
+# fails, while its info notes stay out of the gate.
+SHELL_SCRIPTS = scripts/nvim-floor scripts/test tests/bin/herdr tests/bin/rex tests/bin/tmux tests/bin/zellij tests/live/*.sh
+
 lint:
 	selene lua tests
+	shellcheck -S warning $(SHELL_SCRIPTS)
 
 # lua-language-server checks the LuaCATS annotations of lua/ against the runtime of the nvim on PATH; any warning
 # fails. Not $NVIM: inside :terminal Neovim sets it to its own server address.
