@@ -16,7 +16,7 @@ Shapes tmux printed:
   stderr_no_server.txt      `no server running on ...`, exit 1, for a socket that is bound but nobody answers
                             (both from the live run of 2026-12-08, tmux 3.8).
   list_panes.txt, list_panes_foreground.txt
-                            the fifth field `#{pane_tty}` is the pane's terminal: /dev/ttysNNN on macOS, /dev/pts/N on
+                            the fourth field `#{pane_tty}` is the pane's terminal: /dev/ttysNNN on macOS, /dev/pts/N on
                             Linux (list_panes_foreground.txt gives %3 the Linux form). Both forms, and ps's
                             `tpgid= tty=` answer (ttysNNN, pts/N; `0 ??` or `-1 ?` with no terminal), were seen in the
                             live run of 2026-12-08 (tmux 3.8 on macOS and on Linux): the foreground rule kept the pane's
@@ -26,7 +26,28 @@ Shapes tmux printed:
                             2026-12-09 also dropped a job typed with & into fish with job-control none and into bash
                             with set +m and <&2 (stdin the terminal), a tool under npx and one under sh -c without exec
                             (unsupported: the runner leads the group), on macOS and Linux.
-  list_panes_linked.txt     after `link-window`, `list-panes -a` prints a pane once per session that links its window.
+  list_panes_linked.txt     after `link-window`, `list-panes -a` prints a pane once per session that links its window,
+                            in session-name order, not creation order (live run of 2026-12-09, macOS and Linux, a
+                            window of session other linked into main and a later alpha):
+                              OBSERVE list-panes -a sessions of the linked pane, in order (created: main, other,
+                              alpha) = { "alpha", "main", "other" }
+  focus, with a client      `list-panes -s -t $TMUX_PANE -F '#{session_id}\t#{pane_id}'` lists every pane of nvim's
+                            session, a linked window's included: `$0<TAB>%0` per row (focus reads it, the spec builds
+                            the rows inline). A real client (`tmux attach` under script(1)) on session main, nvim in
+                            main (live run of 2026-12-09, macOS and Linux, tests/live/tmux.sh, phase client):
+                              OBSERVE client after focus on a pane in another session = {
+                                display = "other %2",
+                                list_clients = "other %2"
+                              }
+                            and, for a pane whose window main and the more recently active alpha both link, the client
+                            stays on main (with main's tmux.lua, a bare `-t %4` picked alpha and switch-client went
+                            there: `list_clients = "alpha %4"`, FAIL):
+                              OBSERVE client after focus on the linked pane = {
+                                display = "main %4",
+                                list_clients = "main %4"
+                              }
+                            With no client, `select-window ; select-pane ; switch-client` from a pane selects the pane
+                            and then fails with `no current client`, exit 1 (probe-client of 2026-12-09).
 
 Seen live and relied on, with no fixture of their own: `load-buffer -` then `paste-buffer -d -r -S` delivers
 text with LF kept, no CR and an ESC byte as the byte, and leaves no buffer; `send-keys Enter` adds the CR; a pane in
@@ -37,12 +58,18 @@ that pane's server; a node and a python script stub, each the own process of a p
 Malformed on purpose: list_panes_bad_fields.txt, list_panes_bad_id.txt, list_panes_bad_pid.txt,
 list_panes_tab_in_path.txt (a path holding a tab), list_panes_empty.txt.
 
+Settled by the live run of 2026-12-09 (a real client attached, macOS and Linux):
+  display_session.txt       removed: focus no longer reads the session name. What tmux printed from inside the pane
+                            with a client attached (the same `main\n` with none, probe-client of 2026-12-09):
+                              OBSERVE display-message -p -t $TMUX_PANE '#{session_name}' = {
+                                code = 0,
+                                stderr = "",
+                                stdout = "main\n"
+                              }
+  switch-client             verified, see "focus, with a client" above; the linked-pane order is in
+                            list_panes_linked.txt above.
+
 Still unverified:
-  display_session.txt       hand-written: `display-message -p -t $TMUX_PANE '#{session_name}'` output was never seen
-                            from a real tmux. No client is attached to the private server, so the live run logs it
-                            as UNVERIFIABLE.
-  switch-client             `focus` on a pane in another session: for the same reason the live run could not check
-                            it, nor which session tmux lists first for a linked pane.
   paste in a mode           how paste-buffer behaves in a pane in a mode was not observed: send leaves the mode first.
   cleanup after a failed paste
                             deleting the buffer after a failed paste-buffer is covered by the spec only; a send to a

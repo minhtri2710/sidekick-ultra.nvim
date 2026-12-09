@@ -1,1 +1,1 @@
-1	58100	main	0	/dev/ttys001	/private/tmp/x
+1	58100	0	/dev/ttys001	/private/tmp/x

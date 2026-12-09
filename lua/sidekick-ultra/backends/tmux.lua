@@ -18,7 +18,6 @@ local proc = require("sidekick-ultra.proc")
 
 ---@class sidekick_ultra.TmuxSession: sidekick_ultra.Session
 ---@field pane string
----@field tmux_session? string set for a listed pane only
 
 ---@class sidekick_ultra.TmuxBackend: sidekick_ultra.Backend
 local M = { name = "tmux" }
@@ -29,12 +28,13 @@ local M = { name = "tmux" }
 local LIST_FORMAT = table.concat({
   "#{pane_id}",
   "#{pane_pid}",
-  "#{session_name}",
   "#{pane_dead}",
   "#{pane_tty}",
   "#{?pane_current_path,#{pane_current_path},#{pane_start_path}}",
 }, "\t")
 local START_FORMAT = "#{pane_id}\t#{pane_pid}"
+---The rows of `list-panes -s -t $TMUX_PANE`: every pane of nvim's own session, linked windows included (seen live).
+local OWN_FORMAT = "#{session_id}\t#{pane_id}"
 
 ---Stderr first lines tmux prints when no server answers: ECONNREFUSED and a missing socket.
 local NO_SERVER = { "^no server running", "^error connecting to .* %(No such file or directory%)$" }
@@ -173,16 +173,13 @@ local function find_tool(root, configured, accept)
   end
 end
 
----A session record. `tmux_session` is set for a listed pane only: a started pane is in nvim's own session, so `focus`
----never needs `switch-client` for it.
 ---@param tool_name string
 ---@param pane string
 ---@param cwd string
 ---@param pid integer
 ---@param proc_name string
----@param tmux_session? string
 ---@return sidekick_ultra.Session
-local function session_of(tool_name, pane, cwd, pid, proc_name, tmux_session)
+local function session_of(tool_name, pane, cwd, pid, proc_name)
   return {
     id = M.name .. ":" .. pane,
     backend = M.name,
@@ -191,7 +188,6 @@ local function session_of(tool_name, pane, cwd, pid, proc_name, tmux_session)
     pid = pid,
     proc_name = proc_name,
     pane = pane,
-    tmux_session = tmux_session,
   }
 end
 
@@ -210,16 +206,16 @@ function M.list(configured)
   for _, row in ipairs(vim.split(res.stdout, "\n", { plain = true, trimempty = true })) do
     local f = vim.split(row, "\t", { plain = true })
     local root = tonumber(f[2])
-    if #f < 6 or not f[1]:match("^%%%d+$") or not root then
+    if #f < 5 or not f[1]:match("^%%%d+$") or not root then
       return nil, errors.new("backend_error", "tmux printed an unexpected pane list")
     end
-    local cwd = table.concat(f, "\t", 6)
+    local cwd = table.concat(f, "\t", 5)
     -- A linked window lists its panes once per session that links it (seen live); the first row wins.
     local again = listed[f[1]]
     listed[f[1]] = true
     -- nvim's own pane is never a session; it is skipped before its tree is walked.
-    if f[4] ~= "1" and not again and f[1] ~= own_pane then
-      local pane_tty = f[5]
+    if f[3] ~= "1" and not again and f[1] ~= own_pane then
+      local pane_tty = f[4]
       -- Only a tool in front of the pane is a session.
       local name, pid, proc_name, find_err = find_tool(root, configured, function(candidate)
         return in_front(candidate, pane_tty)
@@ -233,7 +229,7 @@ function M.list(configured)
         if cwd == "" then
           return nil, errors.new("backend_error", "tmux printed no working directory for pane " .. f[1])
         end
-        table.insert(ret, session_of(name, f[1], cwd, pid, proc_name, f[3]))
+        table.insert(ret, session_of(name, f[1], cwd, pid, proc_name))
       end
     end
   end
@@ -424,23 +420,52 @@ function M.submit(session)
   return run({ "send-keys", "-t", session.pane, "Enter" })
 end
 
----`select-window ; select-pane` is server-side and needs no client. When nvim runs inside tmux and the pane is in
----another session, `switch-client` moves the client too; nvim's own session name is one `display-message` call.
+---The id of nvim's own session and whether it holds `pane`: one `list-panes -s -t $TMUX_PANE`.
+---@param pane string
+---@return string? own the session id, `$N`
+---@return boolean? holds
+---@return sidekick_ultra.Error? err
+local function own_session(pane)
+  local res, err = run({ "list-panes", "-s", "-t", vim.env.TMUX_PANE, "-F", OWN_FORMAT })
+  if not res then
+    return nil, nil, err
+  end
+  local own, holds = nil, false
+  for _, row in ipairs(vim.split(res.stdout, "\n", { plain = true, trimempty = true })) do
+    local id, listed = row:match("^(%$%d+)\t(%%%d+)$")
+    if not id or (own and id ~= own) then
+      return nil, nil, errors.new("backend_error", "tmux printed an unexpected pane list for nvim's session")
+    end
+    own, holds = id, holds or listed == pane
+  end
+  if not own then
+    return nil, nil, errors.new("backend_error", "tmux printed an unexpected pane list for nvim's session")
+  end
+  return own, holds
+end
+
+---`select-window ; select-pane` is server-side and needs no client. A bare pane id names the window in the session tmux
+---finds best, the most recently active of those that link it (seen live), so inside tmux the pane is selected through
+---nvim's own session (`$N:.%M`) whenever that session holds it, linked windows included, and the client stays.
+---Otherwise `switch-client` moves the client to the pane, in a session that holds it.
 ---@param session sidekick_ultra.TmuxSession
 ---@return sidekick_ultra.ExecResult? ok
 ---@return sidekick_ultra.Error? err
 function M.focus(session)
-  local args = { "select-window", "-t", session.pane, ";", "select-pane", "-t", session.pane }
-  if session.tmux_session and M.inside() then
-    local res, err = run({ "display-message", "-p", "-t", vim.env.TMUX_PANE, "#{session_name}" })
-    if not res then
-      return nil, err
-    end
-    if res.stdout:gsub("\n$", "") ~= session.tmux_session then
-      vim.list_extend(args, { ";", "switch-client", "-t", session.pane })
-    end
+  local pane = session.pane
+  local select = { "select-window", "-t", pane, ";", "select-pane", "-t", pane }
+  if not M.inside() then
+    return run(select)
   end
-  return run(args)
+  local own, holds, err = own_session(pane)
+  if not own then
+    return nil, err
+  end
+  if holds then
+    select[3] = own .. ":." .. pane
+    return run(select)
+  end
+  return run(vim.list_extend(select, { ";", "switch-client", "-t", pane }))
 end
 
 return M

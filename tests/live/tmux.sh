@@ -8,8 +8,13 @@
 #   outside the mux (tmux.socket = the private socket): discover across sessions, attach, send (no Enter), submit, focus,
 #                    the not_in_mux start refusal, and "no server" meaning no sessions;
 #   inside the mux (nvim typed into the shell pane, no tmux.socket): inside(), start through registry.start (the new pane
-#                    is left unfocused), running at once, rediscovery, send and submit.
-# Then it tears everything down: `kill-server` on the private socket, then `rm -rf` of the literal root.
+#                    is left unfocused), running at once, rediscovery, send and submit;
+#   with a client (a real `tmux attach` on session main, under script(1) so it has a terminal; nvim typed into the shell
+#                    pane again): what display-message prints for nvim's session, focus on a pane in another session
+#                    (the client follows), the order list-panes -a gives a linked pane, and focus on a pane whose window
+#                    nvim's session links too while a more recently active session links it as well (the client stays).
+# Then it tears everything down: the client it started (by its pid), `kill-server` on the private socket, then `rm -rf`
+# of the literal root.
 #
 # Every tmux call it makes (and the plugin makes, outside) names the private socket with -S. It never uses -L, the
 # default server, the Human's sessions or any /tmp/munsu-e2e.* server. The stubs are symlinks to /bin/cat, so a typed
@@ -51,6 +56,7 @@ case "$TMUX_BIN" in */tests/bin/*) die "tmux resolves to a test stub: $TMUX_BIN"
 
 CREATED=0
 SERVER_PID=
+CLIENT_PID=
 SOCK="$R/tmux.sock"
 
 # The one PATH every pane, client and nvim driver gets: the stubs and tmux's symlink, then the system dirs. No host bin
@@ -80,6 +86,14 @@ cleanup() {
   status=$?
   trap - EXIT INT TERM
   if [ "$CREATED" = 1 ]; then
+    # Only the client this script attached, then the sleep that holds its script(1)'s stdin open.
+    if [ -n "$CLIENT_PID" ] && kill -0 "$CLIENT_PID" 2>/dev/null; then
+      say kill "$CLIENT_PID"
+      kill "$CLIENT_PID" 2>/dev/null || true
+    fi
+    if [ -s "$R/hold.pid" ]; then
+      kill "$(cat "$R/hold.pid")" 2>/dev/null || true
+    fi
     # The server exists from the first new-session, before SERVER_PID is recorded, so ask it to exit whenever the root
     # was made. With no server this only prints an error. The recorded pid is the fallback.
     tm kill-server 2>/dev/null || true
@@ -256,8 +270,8 @@ local function run()
     os.getenv("SKU_CLAUDE_PANE"), os.getenv("SKU_CODEX_PANE"), os.getenv("SKU_SHELL_PANE")
   local claude_id, codex_id = "tmux:" .. claude_pane, "tmux:" .. codex_pane
   local cfg = { herdr = { enabled = false }, rex = { enabled = false }, zellij = { enabled = false } }
-  -- Outside the mux the socket is explicit; inside, no socket: a bare tmux reaches the pane's own server (TMUX).
-  cfg.tmux = phase == "start" and {} or { socket = sock }
+  -- Outside the mux the socket is explicit; inside (start, client), no socket: a bare tmux reaches the pane's own server (TMUX).
+  cfg.tmux = (phase == "start" or phase == "client") and {} or { socket = sock }
   if phase == "noserver" then
     cfg.tmux = { socket = os.getenv("SKU_CWD") .. "/absent.sock" }
   end
@@ -292,7 +306,6 @@ local function run()
       return
     end
     check("cwd matches the pane cwd", real(claude.cwd) == real(os.getenv("SKU_CWD")), claude.cwd)
-    check("sessions are in different tmux sessions", claude.tmux_session ~= codex.tmux_session, { claude, codex })
     check("session is running", registry.is_running(claude), claude)
     observe("claude session", claude)
     observe("codex session", codex)
@@ -438,7 +451,87 @@ local function run()
       vim.wait(800)
       check("started pane echoes the line", count(session.pane, "start-live") == 2, screen(session.pane))
     end
-    log("UNVERIFIABLE switch-client: no client is attached to the private server, so a cross-session focus from inside is not exercised")
+  elseif phase == "client" then
+    -- One real client is attached to session main; nvim runs in pane C of main.
+    check("inside() is true in the pane", backend.inside() == true)
+    local qwen_pane = os.getenv("SKU_QWEN_PANE")
+    local function clients()
+      local rows = tmux("list-clients", "-F", "#{client_tty}\t#{client_session} #{pane_id}")
+      return vim.split(rows, "\n", { plain = true, trimempty = true })
+    end
+    local first = clients()
+    check("one client is attached, on session main", #first == 1 and first[1]:find("\tmain ") ~= nil, first)
+    if #first ~= 1 then
+      return
+    end
+    local tty = first[1]:match("^[^\t]*")
+    ---What the client shows, "<session> <pane>": from list-clients, and from display-message (the client's session through
+    ----c and #{client_session}, then that session's active pane). From inside a pane, display-message -c with
+    ---#{session_name} answers for the calling pane's session, not the client's (seen in the run of 2026-12-09).
+    local function shown()
+      local session_name = tmux("display-message", "-c", tty, "-p", "#{client_session}")
+      return {
+        list_clients = (clients()[1] or ""):match("\t(.*)$"),
+        display = session_name .. " " .. tmux("display-message", "-p", "-t", "=" .. session_name .. ":", "#{pane_id}"),
+      }
+    end
+    local function raw(...)
+      local res = vim.system({ "tmux", "-S", sock, "-f", "/dev/null", ... }, { text = true }):wait()
+      return { code = res.code, stdout = res.stdout, stderr = res.stderr }
+    end
+    local name = raw("display-message", "-p", "-t", vim.env.TMUX_PANE, "#{session_name}")
+    observe("display-message -p -t $TMUX_PANE '#{session_name}'", name)
+    check("display-message prints nvim's session name and a newline", name.code == 0 and name.stdout == "main\n", name)
+    observe("list-panes -s -t $TMUX_PANE -F '#{session_id}\\t#{pane_id}'", raw("list-panes", "-s", "-t", vim.env.TMUX_PANE, "-F", "#{session_id}\t#{pane_id}"))
+
+    local codex = find(registry.discover(), codex_id)
+    check("discover finds the codex pane in the other session", codex ~= nil)
+    if not codex then
+      return
+    end
+    local ok, err = backend.focus(codex)
+    check("focus a pane in another session succeeds", ok ~= nil, err)
+    local seen = shown()
+    observe("client after focus on a pane in another session", seen)
+    check(
+      "the client switched to the other session and the pane",
+      seen.list_clients == "other " .. codex_pane and seen.display == "other " .. codex_pane,
+      seen
+    )
+
+    -- Back to main; alpha is made after that move, so it is the most recently active session (tmux resolves a bare pane
+    -- id in the most recently active session that holds it). The qwen window is linked into main and alpha.
+    tmux("switch-client", "-c", tty, "-t", "main")
+    check("the client is back on main", shown().list_clients:find("^main ") ~= nil, shown())
+    local qwen_window = format(qwen_pane, "#{window_id}")
+    local _, made = tmux("new-session", "-d", "-s", "alpha", "-c", os.getenv("SKU_CWD"))
+    local _, to_main = tmux("link-window", "-d", "-s", qwen_window, "-t", "main:")
+    local _, to_alpha = tmux("link-window", "-d", "-s", qwen_window, "-t", "alpha:")
+    check("the qwen window is linked into main and alpha", made + to_main + to_alpha == 0, { made, to_main, to_alpha })
+    local order = {}
+    for _, row in ipairs(vim.split(tmux("list-panes", "-a", "-F", "#{pane_id}\t#{session_name}"), "\n", { plain = true })) do
+      local id, session_name = row:match("^(%%%d+)\t(.*)$")
+      if id == qwen_pane then
+        table.insert(order, session_name)
+      end
+    end
+    observe("list-panes -a sessions of the linked pane, in order (created: main, other, alpha)", order)
+    check("list-panes -a lists the linked pane once per session, in session-name order", vim.deep_equal(order, { "alpha", "main", "other" }), order)
+
+    local qwen = find(registry.discover(), "tmux:" .. qwen_pane)
+    check("discover finds the linked qwen pane", qwen ~= nil)
+    if not qwen then
+      return
+    end
+    ok, err = backend.focus(qwen)
+    check("focus a pane of a window linked into nvim's session succeeds", ok ~= nil, err)
+    seen = shown()
+    observe("client after focus on the linked pane", seen)
+    check(
+      "the client stays on main and shows the linked pane",
+      seen.list_clients == "main " .. qwen_pane and seen.display == "main " .. qwen_pane,
+      seen
+    )
   end
 end
 
@@ -509,9 +602,71 @@ until grep -q '^DONE' "$R/out/start.txt" 2>/dev/null; do
   sleep 0.5
 done
 
+# --- a real client on session main ----------------------------------------------------------------------------------
+# `tmux attach` under script(1), which gives it a pseudo-terminal, in the isolated environment and on the private socket.
+# script(1) passes an EOF on its stdin to the terminal as ^D, which the client would type into the active pane (seen in
+# the probe: the pane's shell exited), so its stdin is a pipe from a sleep whose pid is kept and killed at the end.
+[ -x /usr/bin/script ] || die "preflight: /usr/bin/script is not executable"
+[ -z "$(tm list-clients -F '#{client_pid}')" ] || die "a client is already attached to the private server"
+hold() {
+  sleep 600 &
+  echo $! >"$R/hold.pid"
+  wait
+}
+say script tmux attach -t main
+# The pipeline's last process execs script(1), so $! is its pid and the client is its child. TM_ENV splits as in tm_env.
+# shellcheck disable=SC2086
+case $(uname -s) in
+  Darwin) hold | { exec env $TM_ENV /usr/bin/script -q /dev/null "$TMUX_BIN" -S "$SOCK" -f /dev/null attach -t main >/dev/null 2>&1; } & ;;
+  *) hold | { exec env $TM_ENV /usr/bin/script -q -c "$TMUX_BIN -S $SOCK -f /dev/null attach -t main" /dev/null >/dev/null 2>&1; } & ;;
+esac
+SCRIPT_PID=$!
+n=0
+until [ -n "$(tm list-clients -F '#{client_pid}')" ]; do
+  n=$((n + 1))
+  [ "$n" -le 20 ] || die "no client attached within 5 s"
+  sleep 0.25
+done
+CLIENT_PID=$(tm list-clients -F '#{client_pid}')
+# The client descends from script(1): its child on macOS, a grandchild through the shell of `script -c` on Linux.
+chain=$CLIENT_PID
+pid=$CLIENT_PID
+while [ -n "$pid" ] && [ "$pid" != 1 ] && [ "$pid" != "$SCRIPT_PID" ]; do
+  pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  chain="$chain<$pid"
+done
+echo "client: pid=$CLIENT_PID ancestry=$chain script=$SCRIPT_PID $(tm list-clients -F '#{client_tty} #{client_session}')"
+[ "$pid" = "$SCRIPT_PID" ] || die "the attached client is not the one this script started"
+
+: >"$R/out/client.txt"
+CMD="SKU_REPO=$REPO SKU_OUT=$R/out/client.txt SKU_PHASE=client SKU_SOCK=$SOCK SKU_CWD=$R/work SKU_CLAUDE_PANE=$PANE_A SKU_CODEX_PANE=$PANE_B SKU_SHELL_PANE=$PANE_C SKU_QWEN_PANE=$PANE_Q /usr/bin/perl -e 'alarm 90; exec @ARGV' -- $NVIM --headless -u NONE -i NONE -l $R/drive.lua"
+tm send-keys -t "$PANE_C" -l "$CMD"
+tm send-keys -t "$PANE_C" Enter
+n=0
+until grep -q '^DONE' "$R/out/client.txt" 2>/dev/null; do
+  n=$((n + 1))
+  [ "$n" -le 120 ] || {
+    echo "client phase did not finish within 60 s" >&2
+    break
+  }
+  sleep 0.5
+done
+
+say kill "$CLIENT_PID"
+kill "$CLIENT_PID"
+n=0
+until [ -z "$(tm list-clients -F '#{client_pid}')" ]; do
+  n=$((n + 1))
+  [ "$n" -le 20 ] || die "the client $CLIENT_PID is still attached 5 s after kill"
+  sleep 0.25
+done
+CLIENT_PID=
+kill "$(cat "$R/hold.pid")" 2>/dev/null || true
+echo "client killed; clients left: [$(tm list-clients -F '#{client_pid}')]"
+
 # --- report ------------------------------------------------------------------------------------------------------
 fail=0
-for phase in basic noserver start; do
+for phase in basic noserver start client; do
   echo "== $phase"
   cat "$R/out/$phase.txt" 2>/dev/null || {
     echo "FAIL no output for phase $phase"
