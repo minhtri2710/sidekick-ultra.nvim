@@ -29,6 +29,24 @@ esac
 dir=$root/.tests/nvim-$version
 bin=$dir/$asset/bin/nvim$exe
 if [ ! -x "$bin" ]; then
+  # Every command the fetch runs, checked before it starts, so a runner image without one names it at once. Git Bash's
+  # own tar (GNU) reads no zip, so the Windows zip goes to the bsdtar Windows ships in System32.
+  if [ "$ext" = zip ]; then
+    untar=$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe
+    need="curl perl cygpath $untar"
+  else
+    untar=tar
+    need="curl perl tar"
+  fi
+  command -v shasum >/dev/null 2>&1 || need="$need sha256sum"
+  missing=
+  for c in $need; do
+    command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+  done
+  if [ -n "$missing" ]; then
+    echo "scripts/nvim-floor needs these commands to fetch Neovim $version, and they are not on PATH:$missing" >&2
+    exit 1
+  fi
   mkdir -p "$dir"
   tmp=$(mktemp -d "$dir/fetch-XXXXXX")
   trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -40,9 +58,11 @@ if [ ! -x "$bin" ]; then
     echo "$sum  $tmp/nvim.$ext" | sha256sum -c >&2
   fi
   if [ "$ext" = zip ]; then
-    unzip -q "$tmp/nvim.$ext" -d "$tmp"
+    # Git Bash need not ship unzip (the windows-latest image 20261207.335 has none). Windows' bsdtar reads a zip and
+    # takes Windows paths.
+    "$untar" -xf "$(cygpath -w "$tmp/nvim.$ext")" -C "$(cygpath -w "$tmp")"
   else
-    tar -xzf "$tmp/nvim.$ext" -C "$tmp"
+    "$untar" -xzf "$tmp/nvim.$ext" -C "$tmp"
   fi
   # rename(2) moves the tree in whole and refuses a non-empty target, so a fetch running
   # at the same time in this worktree neither deletes our tree nor lands inside it.
