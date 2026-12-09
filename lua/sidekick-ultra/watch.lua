@@ -56,15 +56,7 @@ local function sync()
   for dir in pairs(dirs) do
     if not state.handles[dir] then
       local handle = vim.uv.new_fs_event()
-      if
-        handle
-        and handle:start(dir, {}, function()
-            if state.active then
-              state.checktime()
-            end
-          end)
-          == 0
-      then
+      if handle and handle:start(dir, {}, function() end) == 0 then
         state.handles[dir] = handle
         started = true
       elseif handle then
