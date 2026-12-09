@@ -27,7 +27,7 @@ local function cmds(seen)
 end
 
 describe("proc", function()
-  local orig_run, ps_calls, ps_route, windows
+  local orig_run, ps_calls, ps_route, windows, linux
 
   ---@param route table|string the answer of `ps`: a result table, or its stdout
   local function ps(route)
@@ -37,6 +37,7 @@ describe("proc", function()
   before_each(function()
     -- The ps rows read a stubbed ps on every platform; a row sets exec.WINDOWS to take Windows's path.
     windows, exec.WINDOWS = exec.WINDOWS, false
+    linux = exec.LINUX
     orig_run, ps_calls, ps_route = exec.run, {}, nil
     exec.run = function(argv, opts)
       expect.equality(argv[1], "ps")
@@ -46,14 +47,65 @@ describe("proc", function()
   end)
 
   after_each(function()
-    exec.run, exec.WINDOWS = orig_run, windows
+    exec.run, exec.WINDOWS, exec.LINUX = orig_run, windows, linux
   end)
 
   describe("name", function()
-    it("is the name nvim reads for a process, and nil for one it cannot see", function()
+    it("off Linux, is the name nvim reads for a process, and nil for one it cannot see", function()
+      exec.LINUX = false
       local pid = vim.uv.os_getpid()
       expect.equality(proc.name(pid), vim.api.nvim_get_proc(pid).name)
       expect.equality(proc.name(2000000000), nil)
+    end)
+
+    -- Linux's own name for a process (what nvim_get_proc reads there) is cut at 15 bytes; argv0 is whole.
+    it("on Linux, is argv0's basename from /proc/<pid>/cmdline: whole, as exec -a or a process title set it", function()
+      exec.LINUX = true
+      local orig_dir = proc.PROC_DIR
+      proc.PROC_DIR = vim.fn.tempname()
+      MiniTest.finally(function()
+        vim.fn.delete(proc.PROC_DIR, "rf")
+        proc.PROC_DIR = orig_dir
+      end)
+      local base = 2000000000
+      for i, cmdline in ipairs({
+        "/opt/bin/averyverylongtoolname\0--flag\0value\0",
+        "foo\0/x/loop.sh\0",
+        "titled tool\0\0\0\0",
+        "nvim",
+        "",
+      }) do
+        vim.fn.mkdir(("%s/%d"):format(proc.PROC_DIR, base + i), "p")
+        local file = assert(io.open(("%s/%d/cmdline"):format(proc.PROC_DIR, base + i), "wb"))
+        file:write(cmdline)
+        file:close()
+      end
+      expect.equality(
+        vim.tbl_map(proc.name, { base + 1, base + 2, base + 3, base + 4, base + 5, base + 6 }),
+        { "averyverylongtoolname", "foo", "titled tool", "nvim" }
+      )
+    end)
+
+    -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc.
+    it("is the whole name of a running program whose name is longer than 15 bytes", function()
+      if exec.WINDOWS then
+        MiniTest.skip("a symlink to sleep needs Unix")
+      end
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir, "p")
+      local program = dir .. "/averyverylongtoolname"
+      local sleep = vim.fn.exepath("sleep")
+      expect.equality(sleep ~= "" and vim.uv.fs_symlink(sleep, program), true)
+      local handle, pid = vim.uv.spawn(program, { args = { "30" } }, function() end)
+      MiniTest.finally(function()
+        if handle then
+          handle:kill("sigkill")
+          handle:close()
+        end
+        vim.fn.delete(dir, "rf")
+      end)
+      expect.equality(type(pid), "number")
+      expect.equality(proc.name(pid --[[@as integer]]), "averyverylongtoolname")
     end)
   end)
 
