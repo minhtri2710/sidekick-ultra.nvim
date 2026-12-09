@@ -21,6 +21,19 @@
 #     `capture` (each with exit code and stderr), recorded pid and the plugin's liveness answer are printed before and
 #     after, with `before quit valid=` and, after quit, whether the block id is still in the session's `session.view`
 #     (`unknown` when that read failed).
+#   SCRIPT: three interpreter blocks in the agents session: a python script file ($ROOT/bin/pyagent, shebang
+#     /usr/bin/python3), `/usr/bin/python3 -c CODE` and `node -e CODE` (absolute node, SKU_NODE_BIN or the host's), each
+#     looping on stdin. For each, rex's `process` foreground fields name, argv0, path, invoked_path and script (or
+#     `script absent`) are printed; the driver logs every name the backend tests for a tool (an is_proc spy that answers
+#     no) and every `ps` call it makes, by pid. The checks: each block runs its interpreter (its banner showed, the
+#     `process` read exited 0 and its foreground is python or node with a pid), discovery finds the script file as tool
+#     pyagent, and for the -c and -e blocks the backend ran `ps` on that foreground pid (exit 0) and listed neither. The
+#     negatives fail, never pass, when their block is not running its interpreter.
+#   TB: rediscovery of a two-block layer, in a session of its own: a shell block with the claude stub typed into it and
+#     the codex stub split to its right. Discover and attach both, then restart claude in the same block (`quit`, only
+#     while the block's foreground is the recorded stub, then the stub again), close the codex block, and split a new
+#     codex block into the layer. After each step the log prints the layers of `session.view`, the tool blocks and pids
+#     rex reports (`process`, by argv0), what discovery listed, the attached set and whether they match.
 # The binary is printed with its sha256 before the first exec and again at the end. SKU_REX_SHA256, when set, is the
 # expected hash: a mismatch refuses before any exec. A hash that changed during the run prints `EVIDENCE MIXED`.
 #
@@ -87,6 +100,9 @@ if [ -n "${SKU_REX_SHA256:-}" ] && [ "$SKU_REX_SHA256" != "$REX_SHA" ]; then
   exit 1
 fi
 NVIM=$(command -v nvim) || { echo "refusing: nvim not found" >&2; exit 1; }
+NODE=${SKU_NODE_BIN:-$(command -v node || true)}
+[ -n "$NODE" ] && [ -x "$NODE" ] || { echo "refusing: node not found (set SKU_NODE_BIN)" >&2; exit 1; }
+[ -x /usr/bin/python3 ] || { echo "refusing: /usr/bin/python3 not executable" >&2; exit 1; }
 command -v jq >/dev/null || { echo "refusing: jq not found" >&2; exit 1; }
 
 # Preflight: the socket must lie under the root.
@@ -142,6 +158,21 @@ EOF
 # A line `quit` ends the stub with exit code 7. Only HL13 types it, and only into its own second codex block.
 make_stub claude
 make_stub codex
+# SCRIPT: a tool installed as a python script file, and the code that the -c and -e blocks run. Each prints a banner
+# and echoes every stdin line.
+cat >"$ROOT/bin/pyagent" <<'EOF'
+#!/usr/bin/python3
+import sys
+print("stub pyagent ready", flush=True)
+for line in sys.stdin:
+    print("got: " + line.rstrip("\n"), flush=True)
+EOF
+chmod 755 "$ROOT/bin/pyagent"
+PY_CODE='import sys
+print("stub pyc ready", flush=True)
+for line in sys.stdin:
+    print("got: " + line.rstrip(), flush=True)'
+NODE_CODE='console.log("stub nodee ready"); process.stdin.on("data", (d) => process.stdout.write("got: " + d))'
 
 # Refuse unless the stubs exist: claude and codex must be regular executable files, written above, at the absolute paths
 # $ROOT/bin/claude and $ROOT/bin/codex. rex runs block commands through the user's login shell, which gets the ISO_ENV
@@ -229,6 +260,66 @@ AGENTS_SID=$(printf '%s' "$created" | jq -er '.session_id')
 CLAUDE_BLOCK=$(printf '%s' "$created" | jq -er '.initial_windows[0].block_ids[0]')
 created=$(rexc window new -s "$AGENTS_SID" codex -c "$ROOT/work" --focus=false --json -- "$ROOT/bin/codex")
 CODEX_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" pyagent -c "$ROOT/work" --focus=false --json -- "$ROOT/bin/pyagent")
+PY_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" pyc -c "$ROOT/work" --focus=false --json -- /usr/bin/python3 -c "$PY_CODE")
+PYC_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+created=$(rexc window new -s "$AGENTS_SID" nodee -c "$ROOT/work" --focus=false --json -- "$NODE" -e "$NODE_CODE")
+NODEE_BLOCK=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+
+# SCRIPT: wait until each interpreter block shows its banner, then print what rex reports for its foreground. The block
+# runs its interpreter only when the banner showed, the `process` read exited 0 and its foreground has a pid and a name
+# that matches <interpreter>; then that pid is written to out/fg-<label>, which the checks require. The loop bound is a
+# hang guard only: running out of it is a missing banner, not a pass.
+script_evidence() { # <label> <block> <banner> <interpreter: regex for the foreground name>
+  local screen='' banner=0 rc=0 fg=''
+  for _ in $(seq 1 40); do
+    screen=$(rexc capture -s "$AGENTS_SID" -b "$2" --trim 2>/dev/null || true)
+    case $screen in *"$3"*) banner=1 && break ;; esac
+    sleep 0.25
+  done
+  echo "EVIDENCE SCRIPT: $1 block $2 banner=$banner screen: $(printf '%s' "$screen" | tr '\n' '|')"
+  rexc block call -s "$AGENTS_SID" -b "$2" process >"$ROOT/out/process-$1.json" || rc=$?
+  echo "EVIDENCE SCRIPT: $1 process read exit $rc"
+  if [ "$rc" = 0 ]; then
+    fg=$(jq -r --arg re "$4" '.foreground | select(type == "object") | select((.pid | type) == "number")
+      | select((.name | type) == "string") | select(.name | test($re)) | .pid' "$ROOT/out/process-$1.json" || true)
+  fi
+  if [ "$banner" = 1 ] && [ -n "$fg" ]; then
+    echo "$fg" >"$ROOT/out/fg-$1"
+    echo "EVIDENCE SCRIPT: $1 runs its interpreter as pid $fg"
+  else
+    echo "EVIDENCE SCRIPT: $1 does not run its interpreter (banner=$banner, process read exit $rc, interpreter pid ${fg:-none})"
+  fi
+  jq -r --arg l "$1" '"EVIDENCE SCRIPT: \($l) foreground pid=\(.foreground.pid) name=\(.foreground.name | tojson)"
+    + " argv0=\(.foreground.argv0 | tojson) path=\(.foreground.path | tojson)"
+    + " invoked_path=\(.foreground.invoked_path | tojson) "
+    + (if (.foreground | type == "object") and (.foreground | has("script"))
+       then "script=\(.foreground.script | tojson)" else "script absent" end)
+    + "; keys=\(.foreground | keys? | join(","))"' "$ROOT/out/process-$1.json" ||
+    echo "EVIDENCE SCRIPT: $1 process read failed"
+}
+PY_NAME='^(python|Python|python3(\.[0-9]+)?)$'
+script_evidence pyagent "$PY_BLOCK" "stub pyagent ready" "$PY_NAME"
+script_evidence pyc "$PYC_BLOCK" "stub pyc ready" "$PY_NAME"
+script_evidence nodee "$NODEE_BLOCK" "stub nodee ready" '^node$'
+# Readiness: the driver discovers at once, so wait (up to 10 s) until each stub block's foreground is its stub, as rex
+# reports it (argv0), the way the server readiness probe waits above. Each block's last answer is printed.
+stub_ready() { # <block> <stub name>
+  local answer
+  for _ in $(seq 1 50); do
+    answer=$(rexc block call -s "$AGENTS_SID" -b "$1" process 2>/dev/null) || answer=
+    if [ "$(printf '%s' "$answer" | jq -r '.foreground.argv0 // empty' 2>/dev/null)" = "$2" ]; then
+      echo "ready: $2 block $1: $answer"
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "refusing: the $2 block $1 never showed its stub as the foreground; last answer: $answer" >&2
+  exit 1
+}
+stub_ready "$CLAUDE_BLOCK" claude
+stub_ready "$CODEX_BLOCK" codex
 
 # The driver runs inside a rex block, so TERM_PROGRAM and REX_BLOCK are set for `inside()` and `start`.
 cat >"$ROOT/driver.lua" <<EOF
@@ -304,6 +395,197 @@ local function hl5(label, sid, split_out)
   log("EVIDENCE HL5: %s process cwd %s", label, has_cwd(view) and "present" or "absent")
 end
 
+---TB: rediscovery of a two-block layer. A session of its own holds one layer of two blocks: a shell into which the claude
+---stub is typed (so the tool can be restarted in the same block) and the codex stub split to its right. After each
+---change (restart the tool in the shell block, close the codex block, split a new codex block into the layer) the
+---driver reads what rex reports (session.view, then each block's `process`; a block runs a tool when its foreground
+---argv0 is claude or codex), runs registry.discover(), and logs both, the attached set and whether they match.
+local function two_block(registry)
+  local function tb(fmt, ...)
+    log("EVIDENCE TB: " .. fmt, ...)
+  end
+  local errors = require("sidekick-ultra.errors")
+  local notify = errors.notify
+  errors.notify = function(err) -- a duplicate id or a failing backend during discovery
+    tb("notify %s %s", tostring(err.id), tostring(err.msg))
+    return notify(err)
+  end
+  local function poll(cond) -- up to 5 s
+    for _ = 1, 50 do
+      if cond() then
+        return true
+      end
+      vim.wait(100)
+    end
+    return cond()
+  end
+  local function layers(sid)
+    local out, code, err = raw("api", "call", "-s", sid, "session.view")
+    local view = decode(out)
+    if code ~= 0 or type(view) ~= "table" then
+      tb("session.view: exit %d, stderr [%s]", code, err)
+      return nil
+    end
+    local ret = {}
+    for _, window in ipairs(view.windows or {}) do
+      for _, layer in ipairs(window.layers or {}) do
+        local ids = {}
+        for _, block in ipairs(layer.blocks or {}) do
+          table.insert(ids, block.block_id)
+        end
+        table.insert(ret, ids)
+      end
+    end
+    return ret
+  end
+  local function fg(sid, bid)
+    local out, code = raw("block", "call", "-s", sid, "-b", bid, "process")
+    local view = decode(out)
+    return code == 0 and type(view) == "table" and type(view.foreground) == "table" and view.foreground or nil
+  end
+  local function tool(foreground)
+    local argv0 = foreground and type(foreground.argv0) == "string" and vim.fs.basename(foreground.argv0)
+    return (argv0 == "claude" or argv0 == "codex") and argv0 or nil
+  end
+  local function type_line(sid, bid, text)
+    local _, code = raw("send", "-s", sid, "-b", bid, "--", text)
+    local _, key_code = raw("send-key", "-s", sid, "-b", bid, "enter")
+    tb("typed %s into %s: send exit %d, send-key exit %d", text, bid, code, key_code)
+  end
+  ---Rex's answer, then discovery's and the attached set, for the pair session; `attached_ids` is the attached set
+  ---expected after this step, each with rex's pid and running.
+  local function snapshot(step, sid, attached_ids)
+    local shape = layers(sid)
+    local want = {}
+    for _, ids in ipairs(shape or {}) do
+      for _, bid in ipairs(ids) do
+        local foreground = fg(sid, bid)
+        local name = tool(foreground)
+        if name then
+          want["rex:" .. bid] = { tool = name, pid = foreground.pid }
+        end
+      end
+    end
+    tb("%s: rex view layers %s", step, vim.json.encode(shape or vim.NIL))
+    tb("%s: rex reports %s", step, vim.json.encode(want))
+    local got, seen, unique, total = {}, {}, true, 0
+    for _, s in ipairs(registry.discover()) do
+      total = total + 1
+      unique = unique and not seen[s.id]
+      seen[s.id] = true
+      if s.session_id == sid then
+        got[s.id] = { tool = s.tool, pid = s.pid }
+      end
+    end
+    tb("%s: discovered %s", step, vim.json.encode(got))
+    local attached, attached_ok, count = {}, true, 0
+    for _, s in ipairs(registry.attached()) do
+      if s.session_id == sid then
+        local running = registry.is_running(s)
+        attached[s.id] = { tool = s.tool, pid = s.pid, running = running }
+        count = count + 1
+        local w = want[s.id]
+        attached_ok = attached_ok and vim.tbl_contains(attached_ids, s.id) and w ~= nil and w.pid == s.pid and running
+      end
+    end
+    attached_ok = attached_ok and count == #attached_ids
+    tb("%s: attached %s", step, vim.json.encode(attached))
+    tb("%s: discovery matches rex=%s, ids unique among %d listed=%s", step, tostring(shape ~= nil and vim.deep_equal(got, want)), total, tostring(unique))
+    tb("%s: attached as expected=%s", step, tostring(attached_ok))
+    return want, shape
+  end
+
+  local created = decode((raw("new", "live-pair", "-c", ROOT .. "/work", "--window", "pair", "--json", "--", "/bin/sh")))
+  local sid = type(created) == "table" and created.session_id
+  local b1 = sid and created.initial_windows[1].block_ids[1]
+  if not b1 or not poll(function()
+    return fg(sid, b1) ~= nil
+  end) then
+    tb("aborted: no shell block")
+    return
+  end
+  type_line(sid, b1, ROOT .. "/bin/claude")
+  local split = decode((raw("split", "-s", sid, "-b", b1, "--split=right", "-c", ROOT .. "/work", "--focus=false", "--json", "--", ROOT .. "/bin/codex")))
+  local b2 = type(split) == "table" and type(split.block_ids) == "table" and split.block_ids[1]
+  if not b2 or not poll(function()
+    return tool(fg(sid, b1)) == "claude" and tool(fg(sid, b2)) == "codex"
+  end) then
+    tb("aborted: the stubs did not start")
+    return
+  end
+  tb("pair session %s, shell block %s (claude typed), codex block %s", sid, b1, b2)
+
+  local want, shape = snapshot("two blocks", sid, {})
+  tb("two blocks: one layer holding both=%s", tostring(vim.deep_equal(shape, { { b1, b2 } })))
+  for _, s in ipairs(registry.discover()) do
+    if s.session_id == sid then
+      registry.attach(s)
+    end
+  end
+  snapshot("attached", sid, { "rex:" .. b1, "rex:" .. b2 })
+
+  -- Restart the tool in the same block: quit the claude stub (only when the block's foreground is that stub), wait for
+  -- the shell, type the stub again.
+  local old = want["rex:" .. b1] and want["rex:" .. b1].pid
+  local now_fg = fg(sid, b1)
+  if not old or not now_fg or now_fg.pid ~= old or tool(now_fg) ~= "claude" then
+    tb("aborted: the shell block does not run the recorded claude stub; quit not typed")
+    return
+  end
+  type_line(sid, b1, "quit")
+  if not poll(function()
+    local f = fg(sid, b1)
+    return f ~= nil and tool(f) == nil
+  end) then
+    tb("aborted: the shell did not come back after quit")
+    return
+  end
+  local shell = fg(sid, b1)
+  tb("after quit: foreground of %s is %s (pid %s)", b1, tostring(shell.name), tostring(shell.pid))
+  type_line(sid, b1, ROOT .. "/bin/claude")
+  if not poll(function()
+    local f = fg(sid, b1)
+    return tool(f) == "claude" and f.pid ~= old
+  end) then
+    tb("aborted: claude did not restart")
+    return
+  end
+  want = snapshot("restart in the same block", sid, { "rex:" .. b1, "rex:" .. b2 })
+  local new = want["rex:" .. b1] and want["rex:" .. b1].pid
+  tb("restart in the same block: claude pid %s -> %s, changed=%s", tostring(old), tostring(new), tostring(new ~= nil and new ~= old))
+
+  -- Close the codex block.
+  local _, code, err = raw("block", "close", "-s", sid, b2)
+  tb("block close %s: exit %d, stderr [%s]", b2, code, err)
+  poll(function()
+    local now = layers(sid)
+    return now ~= nil and not vim.tbl_contains(vim.iter(now):flatten():totable(), b2)
+  end)
+  _, shape = snapshot("close one block", sid, { "rex:" .. b1 })
+  tb("close one block: layers are the shell block alone=%s", tostring(vim.deep_equal(shape, { { b1 } })))
+
+  -- Start another block in the layer.
+  split = decode((raw("split", "-s", sid, "-b", b1, "--split=right", "-c", ROOT .. "/work", "--focus=false", "--json", "--", ROOT .. "/bin/codex")))
+  local b3 = type(split) == "table" and type(split.block_ids) == "table" and split.block_ids[1]
+  if not b3 or not poll(function()
+    return tool(fg(sid, b3)) == "codex"
+  end) then
+    tb("aborted: the new codex block did not start")
+    return
+  end
+  tb("new codex block %s", b3)
+  _, shape = snapshot("start another block", sid, { "rex:" .. b1 })
+  tb("start another block: one layer of the shell and the new block=%s", tostring(vim.deep_equal(shape, { { b1, b3 } })))
+  for _, s in ipairs(registry.discover()) do
+    if s.id == "rex:" .. b3 then
+      registry.attach(s)
+    end
+  end
+  snapshot("attach the new block", sid, { "rex:" .. b1, "rex:" .. b3 })
+  errors.notify = notify
+  tb("done")
+end
+
 local function main()
   vim.opt.runtimepath:prepend(PLUGIN)
   require("sidekick-ultra").setup({
@@ -311,7 +593,19 @@ local function main()
     tmux = { enabled = false },
     zellij = { enabled = false },
     rex = { bin = REX, server = SOCK },
-    tools = { claude = { cmd = { ROOT .. "/bin/claude" } }, codex = { cmd = { ROOT .. "/bin/codex" } } },
+    tools = {
+      claude = { cmd = { ROOT .. "/bin/claude" } },
+      codex = { cmd = { ROOT .. "/bin/codex" } },
+      pyagent = { cmd = { ROOT .. "/bin/pyagent" } },
+      -- SCRIPT: a spy, last in name order, that logs every name the backend tests for a tool and matches none.
+      zz_probe = {
+        cmd = { ROOT .. "/bin/zz_probe" },
+        is_proc = function(info)
+          log("EVIDENCE SCRIPT: tested pid=%s cmd=%s", tostring(info.pid), vim.inspect(info.cmd))
+          return false
+        end,
+      },
+    },
   })
   local registry = require("sidekick-ultra.registry")
   local rex = assert(registry.backend("rex"), "rex backend not registered")
@@ -322,6 +616,10 @@ local function main()
   local run = exec.run
   exec.run = function(argv, opts)
     local res, run_err = run(argv, opts)
+    if argv[1] == "ps" then
+      -- SCRIPT: the backend read a command line with ps (its output is not logged).
+      log("EVIDENCE SCRIPT: ps for pid %s: exit %s", tostring(argv[#argv]), res and tostring(res.code) or "error")
+    end
     if argv[5] == "split" then
       hl5("plugin start", argv[7], res and res.stdout or "") -- split -s SID
     end
@@ -450,6 +748,8 @@ local function main()
     hl5("direct split " .. i, codex.session_id, out)
   end
   vim.wait(500)
+
+  two_block(registry)
 end
 
 local ok, e = pcall(main)
@@ -524,13 +824,23 @@ check() { # name, then a command that succeeds when the check holds
   fi
 }
 # A bare `got:` line is an empty line the stub read: with `send` pressing Enter, `submit` sends a second, empty one.
-no_empty_submit() { ! printf '%s\n' "$1" | grep -qx 'got:'; }
+no_empty_submit() { ! grep -qx 'got:' <<<"$1"; }
 log_has() { grep -qF -- "$1" "$ROOT/out/driver.log"; }
 log_lacks() { ! log_has "$1"; }
-screen_has() { printf '%s' "$1" | grep -qF -- "$2"; }
+screen_has() { grep -qF -- "$2" <<<"$1"; }
 # The text is typed but not submitted: it is on the screen and the stub has not echoed it back as `got: <text>`.
 # An empty capture fails the first half, so a failed capture cannot pass this.
 unsubmitted() { screen_has "$1" "$2" && ! screen_has "$1" "got: $2"; }
+# SCRIPT: script_evidence wrote the block's interpreter pid.
+runs_interpreter() { [ -s "$ROOT/out/fg-$1" ]; }
+# SCRIPT: discovery looked at the block and rejected it: the block runs its interpreter, the backend read that pid's
+# command line with ps (exit 0), and no discovered line names the block. A block that is not running its interpreter
+# fails this. (The is_proc spy is never asked about these pids: a -c or -e block gives only empty names.)
+rejected_after_ps() { # <label> <block>
+  local pid
+  pid=$(cat "$ROOT/out/fg-$1" 2>/dev/null) || return 1
+  [ -n "$pid" ] && log_has "EVIDENCE SCRIPT: ps for pid $pid: exit 0" && log_lacks "discovered rex:$2 "
+}
 # The window that holds the started block has another block focused, not this one. A missing view or block, and a
 # window with no focused block (null), fail.
 started_block_unfocused() {
@@ -542,6 +852,12 @@ started_block_unfocused() {
 check "inside() true in the nvim block" log_has "inside=true"
 check "discover lists the claude block" log_has "discovered rex:$CLAUDE_BLOCK tool=claude"
 check "discover lists the codex block" log_has "discovered rex:$CODEX_BLOCK tool=codex"
+check "the pyagent block is running its interpreter" runs_interpreter pyagent
+check "the pyc block is running its interpreter" runs_interpreter pyc
+check "the nodee block is running its interpreter" runs_interpreter nodee
+check "discover lists the python script file block as pyagent" log_has "discovered rex:$PY_BLOCK tool=pyagent"
+check "discover ran ps on the python -c block and did not list it" rejected_after_ps pyc "$PYC_BLOCK"
+check "discover ran ps on the node -e block and did not list it" rejected_after_ps nodee "$NODEE_BLOCK"
 check "attach" log_has "attach: ok"
 check "send" log_has "send: ok"
 check "claude screen was captured before submit" log_has "claude_after_send: exit 0"
@@ -563,6 +879,19 @@ check "submit sent the line once in the started block" no_empty_submit "$started
 check "text reached the claude stub" screen_has "$claude_screen" "got: hello from sku"
 check "started block runs the codex stub" screen_has "$started_screen" "stub codex ready"
 check "text reached the started stub" screen_has "$started_screen" "got: second line"
+# TB: rediscovery of a two-block layer. Each step's discovery equals what rex reports (ids, tools, pids) and lists no
+# id twice; the attached set holds exactly the expected blocks, with rex's pids, running.
+check "TB ran to its end" log_has "EVIDENCE TB: done"
+check "TB: no duplicate or failing discovery" log_lacks "EVIDENCE TB: notify"
+check "TB: both blocks share one layer" log_has "two blocks: one layer holding both=true"
+for step in "two blocks" "attached" "restart in the same block" "close one block" "start another block" "attach the new block"; do
+  check "TB $step: discovery matches rex" log_has "EVIDENCE TB: $step: discovery matches rex=true,"
+  check "TB $step: no id listed twice" grep -qE "EVIDENCE TB: $step: discovery matches rex=.*listed=true$" "$ROOT/out/driver.log"
+  check "TB $step: attached as expected" log_has "EVIDENCE TB: $step: attached as expected=true"
+done
+check "TB: the restarted tool has a new pid" log_has "changed=true"
+check "TB: the closed block left the layer" log_has "close one block: layers are the shell block alone=true"
+check "TB: the new block joined the layer" log_has "start another block: one layer of the shell and the new block=true"
 
 REX_SHA_END=$(/usr/bin/shasum -a 256 "$REX" | cut -d' ' -f1)
 echo "rex binary at the end: $REX sha256 $REX_SHA_END"

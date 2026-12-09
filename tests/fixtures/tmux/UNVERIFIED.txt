@@ -34,15 +34,33 @@ copy mode is left first; `select-window -t %N ; select-pane -t %N` makes %N acti
 that pane's server; a node and a python script stub, each the own process of a pane, are found by their script name
 (live run of 2026-12-08). tmux 3.7 is the floor (README, the health warning).
 
+The working-directory fallback, seen live on 2026-12-09 (tests/live/tmux_foreground.sh, row startpath, tmux 3.8 on
+macOS and on Linux): tmux reads #{pane_current_path} from the pane terminal's foreground group (osdep_get_cwd: on macOS
+proc_pidinfo PROC_PIDVNODEPATHINFO of that pid, on Linux readlink of /proc/<pgrp>/cwd, then /proc/<sid>/cwd) and prints
+it empty when that read fails. A deleted or chmod 000 directory still has a path (on Linux suffixed " (deleted)"), and
+a pane under remain-on-exit is dead, so neither is a session. The row makes the read fail for a live program: on macOS
+its directory is on a disk image that is then force-detached; on Linux it makes itself non-dumpable (prctl
+PR_SET_DUMPABLE 0, run without CAP_SYS_PTRACE). The pane was started with -c $R/startdir:
+    OBSERVE startpath #{pane_current_path} | #{pane_start_path} = "[] | [/tmp/sku-live-tmux-fg/startdir]"
+    PASS tmux prints no current path for the startpath pane
+    OBSERVE startpath session cwd = "/tmp/sku-live-tmux-fg/startdir"
+    PASS the startpath session's cwd is the pane's start path
+With the list field cut to #{pane_current_path}, the same run fails on both platforms: list() refuses the empty field,
+so no pane of the server is a session.
+
 A program name longer than 15 bytes: proc.name reads argv0's basename from /proc/<pid>/cmdline on Linux, so the long row
 of tests/live/tmux_foreground.sh runs with the default is_proc (live run of 2026-12-09, tmux 3.8, Linux in ubuntu:26.04
 and macOS). At main the Linux run printed `FAIL long is a session`; with the fix both printed
 `PASS long is a session` and `LIVE tmux foreground: all checks passed`. The aliased row, `exec -a foo`, now has
 is_proc "^foo$" and printed `PASS aliased is a session` on both; at main Linux printed `FAIL aliased is a session`
 (the kernel's name there is the file's, not foo).
-  a process with an empty cmdline (a zombie, a kernel thread)
-                            spec only, not reproducible live: no such process is a pane's foreground program in the
-                            live run; proc_spec pins that it has no name.
+  a process with an empty cmdline
+                            seen live on Linux (2026-12-09, ubuntu:26.04 in docker, kernel 6.8): inside every execve
+                            the cmdline reads empty while statm's size is above 0, tens of microseconds and at most
+                            2.8 ms in 3000 execs, so a pane's root process read right after split-window can have
+                            none. proc.name waits for that exec to end; a process without an address space (statm all
+                            zeros: an exiting process, a zombie, a kernel thread) has no name at once. proc_spec pins
+                            both through proc.PROC_DIR.
 
 The client's locale (live run of 2026-12-09, tmux 3.8 on macOS and Linux): without -u a client with LANG=C or no
 locale prints each tab as "_", and with -u a real tab:
@@ -68,6 +86,4 @@ Still unverified:
   cleanup after a failed paste
                             deleting the buffer after a failed paste-buffer is covered by the spec only; a send to a
                             missing pane stops at the mode check before it.
-  the working-directory fallback
-                            `#{pane_start_path}` when pane_current_path is empty: the branch was never taken live.
   real AI CLIs              the live runs used stubs; the specs' ps answers for a real Claude Code are hand-written.

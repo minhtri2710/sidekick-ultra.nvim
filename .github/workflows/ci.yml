@@ -16,18 +16,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install stylua 2.6.0 and selene 0.33.0
+      - name: Install stylua 2.6.0, selene 0.33.0 and shellcheck 0.12.0
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSLo "$RUNNER_TEMP/stylua.zip" https://github.com/JohnnyMorganz/StyLua/releases/download/v2.6.0/stylua-linux-x86_64.zip
           curl -fsSLo "$RUNNER_TEMP/selene.zip" https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-linux.zip
+          curl -fsSLo "$RUNNER_TEMP/shellcheck.tar.xz" https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
           shasum -a 256 -c <<EOF
           a485f72bbfa22e4642e77a84b5edc2611a5cab7477b34e2e709dd8f78e919895  $RUNNER_TEMP/stylua.zip
           713a9c35758e51ca008a00f6fdc2bdfe36504a04212f06e63013fa5a6fe41168  $RUNNER_TEMP/selene.zip
+          28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $RUNNER_TEMP/shellcheck.tar.xz
           EOF
           unzip -q -d "$RUNNER_TEMP/bin" "$RUNNER_TEMP/stylua.zip"
           unzip -q -d "$RUNNER_TEMP/bin" "$RUNNER_TEMP/selene.zip"
-          chmod +x "$RUNNER_TEMP/bin/stylua" "$RUNNER_TEMP/bin/selene"
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP" shellcheck-v0.12.0/shellcheck
+          mv "$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck" "$RUNNER_TEMP/bin/shellcheck"
+          chmod +x "$RUNNER_TEMP/bin/stylua" "$RUNNER_TEMP/bin/selene" "$RUNNER_TEMP/bin/shellcheck"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Install lua-language-server 3.19.2 and the Neovim 0.12.6 runtime
         run: |
@@ -139,6 +143,25 @@ jobs:
           $want = '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed'
           if ($got -ne $want) { throw "nvim-win64.zip 0.12.6 has sha256 $got, expected $want" }
           Expand-Archive $zip "$env:RUNNER_TEMP\nvim-0.12.6"
+      # The fetch must not need unzip: windows-latest images from 20261207 have none, and a job lands on an older or a
+      # newer image as GitHub rolls them out. An unzip first on PATH that fails and leaves a mark makes every image one
+      # without unzip, and keeps it so. A fresh copy of the tree has no fetched floor, so the script fetches and unpacks.
+      - name: Fetch the floor Neovim without unzip
+        shell: bash
+        run: |
+          stub=$(cygpath -u "$RUNNER_TEMP")/no-unzip
+          copy=$(cygpath -u "$RUNNER_TEMP")/floor-no-unzip
+          mkdir -p "$stub" "$copy"
+          printf '#!/bin/sh\ntouch "%s/called"\necho "unzip must not be called" >&2\nexit 1\n' "$stub" >"$stub/unzip"
+          chmod 755 "$stub/unzip"
+          git archive HEAD | tar -x -C "$copy"
+          floor=$(PATH="$stub:$PATH" sh "$copy/scripts/nvim-floor")
+          if [ -e "$stub/called" ]; then
+            echo "scripts/nvim-floor called unzip" >&2
+            exit 1
+          fi
+          "$floor" --version >"$stub/version"
+          head -n 1 "$stub/version"
       # The floor comes from scripts/nvim-floor, as make test-floor gets it elsewhere.
       - name: Fetch the floor Neovim
         shell: bash
