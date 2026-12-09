@@ -17,17 +17,28 @@ end
 ---callback once started.
 ---@type table<table, { dir?: string, callback?: function }>
 local started = {}
+---Directories the OS refuses to watch while `hold_fs_events` is in place: directory -> the error `start` returns.
+---@type table<string, string>
+local refused = {}
 local new_fs_event = vim.uv.new_fs_event
 
 ---Stand in for the operating system's file events: each handle is a table, not a libuv handle, and `edit` delivers
 ---the event. The OS has no bound a spec can wait out, in either direction: its delivery (macOS FSEvents takes seconds
 ---under load) can also carry a write made before the handle started, and closing a real handle on macOS blocks the
 ---loop until FSEvents lets go of it (measured up to 363 ms under load), inside the wait of whatever flush follows.
+---A held handle keeps what libuv enforces on 0.11 and 0.12: a second close raises, and a closed handle does not start.
 local function hold_fs_events()
   vim.uv.new_fs_event = function()
     local held = {}
+    local closed = false
     started[held] = {}
     function held:start(dir, _, callback)
+      if closed then
+        return nil, "EINVAL: invalid argument"
+      end
+      if refused[dir] then
+        return nil, refused[dir]
+      end
       local stat = vim.uv.fs_stat(dir)
       if not (stat and stat.type == "directory") then
         return nil, "ENOENT: no such file or directory: " .. dir
@@ -36,6 +47,10 @@ local function hold_fs_events()
       return 0
     end
     function held:close()
+      if closed then
+        error(("handle %s is already closing"):format(tostring(self)))
+      end
+      closed = true
       started[self] = nil
     end
     return held
@@ -45,6 +60,7 @@ end
 local function release_fs_events()
   vim.uv.new_fs_event = new_fs_event
   started = {}
+  refused = {}
 end
 
 ---Edit the file under its buffer, as the agent does, and deliver the change to every open handle on its directory, as
@@ -204,6 +220,22 @@ describe("watch", function()
       end, 20),
       true
     )
+    registry.detach("herdr:claude1")
+    flush()
+    expect.equality(fs_event_handles(), base)
+  end)
+
+  it("closes a handle the OS refused to start, and watches the other directories", function()
+    local base = fs_event_handles()
+    refused[dir_a] = "ENOSPC: no space left on device"
+    open(file_a)
+    vim.cmd("split")
+    open(file_b)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    expect.equality(fs_event_handles(), base + 1)
+    expect.equality(reloads(file_b, "watched"), true)
+    expect_no_reload(file_a)
     registry.detach("herdr:claude1")
     flush()
     expect.equality(fs_event_handles(), base)
