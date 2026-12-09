@@ -21,6 +21,11 @@
 #     `capture` (each with exit code and stderr), recorded pid and the plugin's liveness answer are printed before and
 #     after, with `before quit valid=` and, after quit, whether the block id is still in the session's `session.view`
 #     (`unknown` when that read failed).
+#   TB: rediscovery of a two-block layer, in a session of its own: a shell block with the claude stub typed into it and
+#     the codex stub split to its right. Discover and attach both, then restart claude in the same block (`quit`, only
+#     while the block's foreground is the recorded stub, then the stub again), close the codex block, and split a new
+#     codex block into the layer. After each step the log prints the layers of `session.view`, the tool blocks and pids
+#     rex reports (`process`, by argv0), what discovery listed, the attached set and whether they match.
 # The binary is printed with its sha256 before the first exec and again at the end. SKU_REX_SHA256, when set, is the
 # expected hash: a mismatch refuses before any exec. A hash that changed during the run prints `EVIDENCE MIXED`.
 #
@@ -321,6 +326,197 @@ local function hl5(label, sid, split_out)
   log("EVIDENCE HL5: %s process cwd %s", label, has_cwd(view) and "present" or "absent")
 end
 
+---TB: rediscovery of a two-block layer. A session of its own holds one layer of two blocks: a shell into which the claude
+---stub is typed (so the tool can be restarted in the same block) and the codex stub split to its right. After each
+---change (restart the tool in the shell block, close the codex block, split a new codex block into the layer) the
+---driver reads what rex reports (session.view, then each block's `process`; a block runs a tool when its foreground
+---argv0 is claude or codex), runs registry.discover(), and logs both, the attached set and whether they match.
+local function two_block(registry)
+  local function tb(fmt, ...)
+    log("EVIDENCE TB: " .. fmt, ...)
+  end
+  local errors = require("sidekick-ultra.errors")
+  local notify = errors.notify
+  errors.notify = function(err) -- a duplicate id or a failing backend during discovery
+    tb("notify %s %s", tostring(err.id), tostring(err.msg))
+    return notify(err)
+  end
+  local function poll(cond) -- up to 5 s
+    for _ = 1, 50 do
+      if cond() then
+        return true
+      end
+      vim.wait(100)
+    end
+    return cond()
+  end
+  local function layers(sid)
+    local out, code, err = raw("api", "call", "-s", sid, "session.view")
+    local view = decode(out)
+    if code ~= 0 or type(view) ~= "table" then
+      tb("session.view: exit %d, stderr [%s]", code, err)
+      return nil
+    end
+    local ret = {}
+    for _, window in ipairs(view.windows or {}) do
+      for _, layer in ipairs(window.layers or {}) do
+        local ids = {}
+        for _, block in ipairs(layer.blocks or {}) do
+          table.insert(ids, block.block_id)
+        end
+        table.insert(ret, ids)
+      end
+    end
+    return ret
+  end
+  local function fg(sid, bid)
+    local out, code = raw("block", "call", "-s", sid, "-b", bid, "process")
+    local view = decode(out)
+    return code == 0 and type(view) == "table" and type(view.foreground) == "table" and view.foreground or nil
+  end
+  local function tool(foreground)
+    local argv0 = foreground and type(foreground.argv0) == "string" and vim.fs.basename(foreground.argv0)
+    return (argv0 == "claude" or argv0 == "codex") and argv0 or nil
+  end
+  local function type_line(sid, bid, text)
+    local _, code = raw("send", "-s", sid, "-b", bid, "--", text)
+    local _, key_code = raw("send-key", "-s", sid, "-b", bid, "enter")
+    tb("typed %s into %s: send exit %d, send-key exit %d", text, bid, code, key_code)
+  end
+  ---Rex's answer, then discovery's and the attached set, for the pair session; `attached_ids` is the attached set
+  ---expected after this step, each with rex's pid and running.
+  local function snapshot(step, sid, attached_ids)
+    local shape = layers(sid)
+    local want = {}
+    for _, ids in ipairs(shape or {}) do
+      for _, bid in ipairs(ids) do
+        local foreground = fg(sid, bid)
+        local name = tool(foreground)
+        if name then
+          want["rex:" .. bid] = { tool = name, pid = foreground.pid }
+        end
+      end
+    end
+    tb("%s: rex view layers %s", step, vim.json.encode(shape or vim.NIL))
+    tb("%s: rex reports %s", step, vim.json.encode(want))
+    local got, seen, unique, total = {}, {}, true, 0
+    for _, s in ipairs(registry.discover()) do
+      total = total + 1
+      unique = unique and not seen[s.id]
+      seen[s.id] = true
+      if s.session_id == sid then
+        got[s.id] = { tool = s.tool, pid = s.pid }
+      end
+    end
+    tb("%s: discovered %s", step, vim.json.encode(got))
+    local attached, attached_ok, count = {}, true, 0
+    for _, s in ipairs(registry.attached()) do
+      if s.session_id == sid then
+        local running = registry.is_running(s)
+        attached[s.id] = { tool = s.tool, pid = s.pid, running = running }
+        count = count + 1
+        local w = want[s.id]
+        attached_ok = attached_ok and vim.tbl_contains(attached_ids, s.id) and w ~= nil and w.pid == s.pid and running
+      end
+    end
+    attached_ok = attached_ok and count == #attached_ids
+    tb("%s: attached %s", step, vim.json.encode(attached))
+    tb("%s: discovery matches rex=%s, ids unique among %d listed=%s", step, tostring(shape ~= nil and vim.deep_equal(got, want)), total, tostring(unique))
+    tb("%s: attached as expected=%s", step, tostring(attached_ok))
+    return want, shape
+  end
+
+  local created = decode((raw("new", "live-pair", "-c", ROOT .. "/work", "--window", "pair", "--json", "--", "/bin/sh")))
+  local sid = type(created) == "table" and created.session_id
+  local b1 = sid and created.initial_windows[1].block_ids[1]
+  if not b1 or not poll(function()
+    return fg(sid, b1) ~= nil
+  end) then
+    tb("aborted: no shell block")
+    return
+  end
+  type_line(sid, b1, ROOT .. "/bin/claude")
+  local split = decode((raw("split", "-s", sid, "-b", b1, "--split=right", "-c", ROOT .. "/work", "--focus=false", "--json", "--", ROOT .. "/bin/codex")))
+  local b2 = type(split) == "table" and type(split.block_ids) == "table" and split.block_ids[1]
+  if not b2 or not poll(function()
+    return tool(fg(sid, b1)) == "claude" and tool(fg(sid, b2)) == "codex"
+  end) then
+    tb("aborted: the stubs did not start")
+    return
+  end
+  tb("pair session %s, shell block %s (claude typed), codex block %s", sid, b1, b2)
+
+  local want, shape = snapshot("two blocks", sid, {})
+  tb("two blocks: one layer holding both=%s", tostring(vim.deep_equal(shape, { { b1, b2 } })))
+  for _, s in ipairs(registry.discover()) do
+    if s.session_id == sid then
+      registry.attach(s)
+    end
+  end
+  snapshot("attached", sid, { "rex:" .. b1, "rex:" .. b2 })
+
+  -- Restart the tool in the same block: quit the claude stub (only when the block's foreground is that stub), wait for
+  -- the shell, type the stub again.
+  local old = want["rex:" .. b1] and want["rex:" .. b1].pid
+  local now_fg = fg(sid, b1)
+  if not old or not now_fg or now_fg.pid ~= old or tool(now_fg) ~= "claude" then
+    tb("aborted: the shell block does not run the recorded claude stub; quit not typed")
+    return
+  end
+  type_line(sid, b1, "quit")
+  if not poll(function()
+    local f = fg(sid, b1)
+    return f ~= nil and tool(f) == nil
+  end) then
+    tb("aborted: the shell did not come back after quit")
+    return
+  end
+  local shell = fg(sid, b1)
+  tb("after quit: foreground of %s is %s (pid %s)", b1, tostring(shell.name), tostring(shell.pid))
+  type_line(sid, b1, ROOT .. "/bin/claude")
+  if not poll(function()
+    local f = fg(sid, b1)
+    return tool(f) == "claude" and f.pid ~= old
+  end) then
+    tb("aborted: claude did not restart")
+    return
+  end
+  want = snapshot("restart in the same block", sid, { "rex:" .. b1, "rex:" .. b2 })
+  local new = want["rex:" .. b1] and want["rex:" .. b1].pid
+  tb("restart in the same block: claude pid %s -> %s, changed=%s", tostring(old), tostring(new), tostring(new ~= nil and new ~= old))
+
+  -- Close the codex block.
+  local _, code, err = raw("block", "close", "-s", sid, b2)
+  tb("block close %s: exit %d, stderr [%s]", b2, code, err)
+  poll(function()
+    local now = layers(sid)
+    return now ~= nil and not vim.tbl_contains(vim.iter(now):flatten():totable(), b2)
+  end)
+  _, shape = snapshot("close one block", sid, { "rex:" .. b1 })
+  tb("close one block: layers are the shell block alone=%s", tostring(vim.deep_equal(shape, { { b1 } })))
+
+  -- Start another block in the layer.
+  split = decode((raw("split", "-s", sid, "-b", b1, "--split=right", "-c", ROOT .. "/work", "--focus=false", "--json", "--", ROOT .. "/bin/codex")))
+  local b3 = type(split) == "table" and type(split.block_ids) == "table" and split.block_ids[1]
+  if not b3 or not poll(function()
+    return tool(fg(sid, b3)) == "codex"
+  end) then
+    tb("aborted: the new codex block did not start")
+    return
+  end
+  tb("new codex block %s", b3)
+  _, shape = snapshot("start another block", sid, { "rex:" .. b1 })
+  tb("start another block: one layer of the shell and the new block=%s", tostring(vim.deep_equal(shape, { { b1, b3 } })))
+  for _, s in ipairs(registry.discover()) do
+    if s.id == "rex:" .. b3 then
+      registry.attach(s)
+    end
+  end
+  snapshot("attach the new block", sid, { "rex:" .. b1, "rex:" .. b3 })
+  errors.notify = notify
+  tb("done")
+end
+
 local function main()
   vim.opt.runtimepath:prepend(PLUGIN)
   require("sidekick-ultra").setup({
@@ -467,6 +663,8 @@ local function main()
     hl5("direct split " .. i, codex.session_id, out)
   end
   vim.wait(500)
+
+  two_block(registry)
 end
 
 local ok, e = pcall(main)
@@ -580,6 +778,19 @@ check "submit sent the line once in the started block" no_empty_submit "$started
 check "text reached the claude stub" screen_has "$claude_screen" "got: hello from sku"
 check "started block runs the codex stub" screen_has "$started_screen" "stub codex ready"
 check "text reached the started stub" screen_has "$started_screen" "got: second line"
+# TB: rediscovery of a two-block layer. Each step's discovery equals what rex reports (ids, tools, pids) and lists no
+# id twice; the attached set holds exactly the expected blocks, with rex's pids, running.
+check "TB ran to its end" log_has "EVIDENCE TB: done"
+check "TB: no duplicate or failing discovery" log_lacks "EVIDENCE TB: notify"
+check "TB: both blocks share one layer" log_has "two blocks: one layer holding both=true"
+for step in "two blocks" "attached" "restart in the same block" "close one block" "start another block" "attach the new block"; do
+  check "TB $step: discovery matches rex" log_has "EVIDENCE TB: $step: discovery matches rex=true,"
+  check "TB $step: no id listed twice" grep -qE "EVIDENCE TB: $step: discovery matches rex=.*listed=true$" "$ROOT/out/driver.log"
+  check "TB $step: attached as expected" log_has "EVIDENCE TB: $step: attached as expected=true"
+done
+check "TB: the restarted tool has a new pid" log_has "changed=true"
+check "TB: the closed block left the layer" log_has "close one block: layers are the shell block alone=true"
+check "TB: the new block joined the layer" log_has "start another block: one layer of the shell and the new block=true"
 
 REX_SHA_END=$(/usr/bin/shasum -a 256 "$REX" | cut -d' ' -f1)
 echo "rex binary at the end: $REX sha256 $REX_SHA_END"
