@@ -13,53 +13,78 @@ local function first_line(path)
   return vim.api.nvim_buf_get_lines(vim.fn.bufnr(path), 0, 1, false)[1]
 end
 
----Write `tag .. n` to the file, and again every second until `cond` holds. A change made right after a watcher starts
----can be missed by the operating system's file events, so one write is not enough to wait on. The pause is longer than
----the watcher's debounce, so a rewrite never postpones the reload it is waiting for.
+---The fs_event handles started while `hold_fs_events` is in place: handle -> its directory and callback.
+---@type table<table, { dir: string, callback: function }>
+local started = {}
+local new_fs_event = vim.uv.new_fs_event
+
+---Hold back the operating system's file events. Each handle stays a real one on its directory (so `vim.uv.walk` sees
+---it), but what the OS reports never reaches its callback: `edit` delivers the event instead. The OS's delivery has
+---no bound a spec can wait out (macOS FSEvents takes seconds under load) and can carry a write made before the handle
+---started, so a spec that waits for it races the OS.
+local function hold_fs_events()
+  vim.uv.new_fs_event = function()
+    local handle = new_fs_event()
+    if not handle then
+      return handle
+    end
+    local held = {}
+    function held:start(dir, flags, callback)
+      local rc = handle:start(dir, flags, function() end)
+      if rc == 0 then
+        started[self] = { dir = dir, callback = callback }
+      end
+      return rc
+    end
+    function held:close()
+      started[self] = nil
+      handle:close()
+    end
+    return held
+  end
+end
+
+local function release_fs_events()
+  vim.uv.new_fs_event = new_fs_event
+  started = {}
+end
+
+---Edit the file under its buffer, as the agent does, and deliver the change to every open handle on its directory, as
+---the OS would.
 ---@param path string
----@param tag string
----@param cond fun(): boolean
-local function write_until(path, tag, cond)
-  local deadline, n = vim.uv.now() + 5000, 0
-  while vim.uv.now() < deadline do
-    n = n + 1
-    vim.fn.writefile({ tag .. n, "more" }, path)
-    if vim.wait(1000, cond, 10) then
-      return true
+---@param text string the new first line
+---@return integer delivered the number of handles that got the event
+local function edit(path, text)
+  vim.fn.writefile({ text, "more" }, path)
+  local delivered = 0
+  for _, watcher in pairs(started) do
+    if watcher.dir == vim.fs.dirname(path) then
+      delivered = delivered + 1
+      watcher.callback(nil, vim.fs.basename(path), { change = true })
     end
   end
-  return false
+  return delivered
 end
 
----Whether the buffer that shows `path` reloads after the file is edited under it.
+---Whether the buffer that shows `path` reloads after the file is edited under it. The watcher gets the event once;
+---the wait is for its debounce timer and the scheduled `checktime`, the bound only turns a hang into a failure.
 ---@param path string
----@param tag string
+---@param text string
 ---@return boolean
-local function reloads(path, tag)
-  return write_until(path, tag, function()
-    return vim.startswith(first_line(path), tag)
-  end)
+local function reloads(path, text)
+  expect.equality(edit(path, text), 1)
+  return vim.wait(3000, function()
+    return first_line(path) == text
+  end, 1)
 end
 
----Edit the file under its buffer and check the buffer keeps its text. An observer of its own proves the file events
----do arrive; only then does "no reload" mean anything.
+---Edit the file under its buffer and check the buffer keeps its text: no handle watches its directory, so no event
+---reaches the watcher, and nothing it had scheduled reloads the buffer.
 ---@param path string
 local function expect_no_reload(path)
   local before = first_line(path)
-  local seen = false
-  local observer = assert(vim.uv.new_fs_event())
-  observer:start(vim.fs.dirname(path), {}, function()
-    seen = true
-  end)
-  local delivered = write_until(path, "unseen ", function()
-    return seen
-  end)
-  observer:close()
-  expect.equality(delivered, true)
-  -- A reload would follow the event by one debounce period (100 ms); 300 ms is three of them.
-  vim.wait(300, function()
-    return false
-  end)
+  expect.equality(edit(path, "unseen"), 0)
+  flush()
   expect.equality(first_line(path), before)
 end
 
@@ -84,6 +109,7 @@ describe("watch", function()
   end
 
   before_each(function()
+    hold_fs_events()
     fake.reset({ claude = { cmd = fake.INSTALLED } })
     local root = vim.fn.resolve(vim.fn.tempname())
     dir_a, dir_b = root .. "/a", root .. "/b"
@@ -97,6 +123,7 @@ describe("watch", function()
     registry.reset()
     watch.setup(false)
     vim.cmd("silent! %bwipeout!")
+    release_fs_events()
   end)
 
   it("reloads a buffer when the agent edits its file, from the first attach to the last detach", function()
@@ -105,10 +132,10 @@ describe("watch", function()
     registry.attach(fake.session("herdr", "claude", 1))
     registry.attach(fake.session("herdr", "claude", 2))
     flush()
-    expect.equality(reloads(file_a, "first "), true)
+    expect.equality(reloads(file_a, "first"), true)
     registry.detach("herdr:claude1")
     flush()
-    expect.equality(reloads(file_a, "second "), true)
+    expect.equality(reloads(file_a, "second"), true)
     registry.detach("herdr:claude2")
     flush()
     expect_no_reload(file_a)
@@ -131,7 +158,7 @@ describe("watch", function()
     watch.setup(true)
     registry.attach(fake.session("herdr", "claude", 2))
     flush()
-    expect.equality(reloads(file_a, "enabled "), true)
+    expect.equality(reloads(file_a, "enabled"), true)
   end)
 
   it("reloads the buffers of files opened after the watcher started", function()
@@ -140,8 +167,34 @@ describe("watch", function()
     flush()
     vim.cmd("split")
     open(file_b)
-    expect.equality(reloads(file_b, "later "), true)
-    expect.equality(reloads(file_a, "earlier "), true)
+    -- The watcher picks up the new buffer after its resync debounce. It names the directory as vim.fs.dirname does
+    -- (forward slashes on Windows), so compare in that form, as edit() does.
+    expect.equality(
+      vim.wait(3000, function()
+        return vim.iter(vim.tbl_values(started)):any(function(watcher)
+          return watcher.dir == vim.fs.dirname(file_b)
+        end)
+      end, 1),
+      true
+    )
+    expect.equality(reloads(file_b, "later"), true)
+    expect.equality(reloads(file_a, "earlier"), true)
+  end)
+
+  it("reloads a change made to a file before its directory was watched", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    vim.cmd("split")
+    open(file_b)
+    -- The watcher starts on b only after its resync debounce: this change reaches no handle.
+    expect.equality(edit(file_b, "before"), 0)
+    expect.equality(
+      vim.wait(3000, function()
+        return first_line(file_b) == "before"
+      end, 1),
+      true
+    )
   end)
 
   it("watches one directory per file buffer, and closes a handle when no buffer needs its directory", function()
@@ -180,7 +233,7 @@ describe("watch", function()
     registry.attach(fake.session("herdr", "claude", 2))
     flush()
     expect.equality(fs_event_handles(), base + 1)
-    expect.equality(reloads(file_a, "again "), true)
+    expect.equality(reloads(file_a, "again"), true)
   end)
 
   it("leaves no buffer autocommands behind after the last detach", function()
