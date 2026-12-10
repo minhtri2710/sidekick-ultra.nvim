@@ -803,6 +803,58 @@ describe("herdr backend", function()
       end
     end)
 
+    -- herdr 0.9.5 on Linux leaves argv0 out and names a process by its comm (src/platform/linux.rs:388 and :644), so an
+    -- `exec -a claude bash` front is name "bash" with argv0 only as argv's first word; seen live (herdr.sh in ubuntu:26.04,
+    -- "argv0 nil name bash"). herdr's own detection reads that word (src/detect/mod.rs:668).
+    it("reads argv0 from argv's first word when herdr leaves argv0 out, as on Linux", function()
+      for _, row in ipairs({
+        { { "claude", "--resume" }, true },
+        { { "/usr/local/bin/claude" }, true },
+        { { "bash", "/tmp/claude" }, false },
+        { {}, false },
+      }) do
+        install(routes({
+          ["pane process-info"] = patched("process_info_claude", function(data)
+            local info = data.result.process_info
+            local entry = info.foreground_processes[2]
+            entry.pid, info.foreground_process_group_id = SELF_PID, SELF_PID
+            entry.argv0, entry.name, entry.argv = nil, "bash", row[1]
+          end),
+        }))
+        local ok, err = send(pane_session(), "x")
+        expect.equality(
+          { row[1], ok ~= nil, err and err.id },
+          { row[1], row[2], not row[2] and "backend_error" or nil }
+        )
+        expect.equality(#rec.calls, row[2] and 3 or 2)
+      end
+    end)
+
+    -- herdr leaves argv out too when it cannot read the command line (src/platform/linux.rs:381-383: on WSL, or a
+    -- process whose cmdline is gone), and serializes neither key (src/api/schema/panes.rs:511-513). A JSON null decodes
+    -- to nil the same way (exec.decode). Then only the name is left to match.
+    it("matches by name alone when herdr gives neither argv0 nor argv, absent or null", function()
+      for _, row in ipairs({
+        { "bash", nil, false },
+        { "claude", nil, true },
+        { "bash", vim.NIL, false },
+        { "claude", vim.NIL, true },
+      }) do
+        install(routes({
+          ["pane process-info"] = patched("process_info_claude", function(data)
+            local info = data.result.process_info
+            local entry = info.foreground_processes[2]
+            entry.pid, info.foreground_process_group_id = SELF_PID, SELF_PID
+            entry.name, entry.argv0, entry.argv = row[1], row[2], row[2]
+          end),
+        }))
+        local label = row[1] .. (row[2] == nil and " absent" or " null")
+        local ok, err = send(pane_session(), "x")
+        expect.equality({ label, ok ~= nil, err and err.id }, { label, row[3], not row[3] and "backend_error" or nil })
+        expect.equality(#rec.calls, row[3] and 3 or 2)
+      end
+    end)
+
     it("names the pid and the program that is in front", function()
       install(routes({
         ["pane process-info"] = patched("process_info_claude", function(data)
