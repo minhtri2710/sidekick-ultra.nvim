@@ -625,6 +625,52 @@ describe("watch", function()
     )
   end)
 
+  -- checktime sees a change by the mtime to the nanosecond and by the mode (fileio.c buf_check_timestamp); the periodic
+  -- check must see the same. change() moves the mtime by whole seconds, so these rows make the other two changes.
+  it("reloads by its periodic check a rewrite in the same second at the same size", function()
+    watch.POLL_MS = 200
+    local second = os.time() - 100
+    assert(vim.uv.fs_utime(file_a, second + 0.25, second + 0.25))
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    settle()
+    local before = assert(vim.uv.fs_stat(file_a))
+    vim.fn.writefile({ "new" }, file_a)
+    assert(vim.uv.fs_utime(file_a, second + 0.5, second + 0.5))
+    local after = assert(vim.uv.fs_stat(file_a))
+    expect.equality({ after.mtime.sec, after.size }, { before.mtime.sec, before.size })
+    expect.equality(
+      vim.wait(POLL_BOUND_MS, function()
+        return first_line(file_a) == "new"
+      end, 10),
+      true
+    )
+  end)
+
+  it("runs the user's FileChangedShellPost by its periodic check when only the file's mode changed", function()
+    watch.POLL_MS = 200
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    settle()
+    local post = 0
+    vim.api.nvim_create_autocmd("FileChangedShellPost", {
+      group = vim.api.nvim_create_augroup("watch-spec-shell", { clear = true }),
+      callback = function()
+        post = post + 1
+      end,
+    })
+    -- Read-only: a mode change Windows makes too. With 'autoread', checktime reloads the buffer for it, with no
+    -- FileChangedShell, and runs FileChangedShellPost.
+    assert(vim.uv.fs_chmod(file_a, tonumber("444", 8)))
+    local waited = vim.wait(POLL_BOUND_MS, function()
+      return post > 0
+    end, 10)
+    assert(vim.uv.fs_chmod(file_a, tonumber("644", 8)))
+    expect.equality(waited, true)
+  end)
+
   -- A tick that fired before the detach stopped its timer still runs its scheduled look after it.
   it("checks nothing for a periodic tick that runs after the detach", function()
     open(file_a)
