@@ -5,13 +5,14 @@
 ---and every handle closes on setup(). Neovim frees what is left when it exits.
 ---The OS can report a change late or never (macOS FSEvents: up to 47 s late under load; libuv rebuilds its one stream per
 ---process on every handle start or close and loses what is written meanwhile), so while a session is attached the
----watcher also runs `checktime` every POLL_MS, and after each handle it starts or closes.
+---watcher also runs `checktime` after each handle it starts or closes, and every POLL_MS when a file changed since the
+---last look. Only then: `checktime` runs FileChangedShell on every call for a buffer whose file is gone.
 local registry = require("sidekick-ultra.registry")
 
 local M = {}
 
 local DEBOUNCE_MS = 100
----How often the watcher checks every buffer while a session is attached, for changes no file event reported.
+---How often the watcher looks at its files while a session is attached, for changes no file event reported.
 M.POLL_MS = 2000
 local GROUP = "sidekick-ultra-watch"
 local SUBSCRIPTION = "sidekick-ultra-watch-sessions"
@@ -22,7 +23,8 @@ local EVENTS = { "BufAdd", "BufDelete", "BufWipeout", "BufReadPost" }
 ---@field timers uv.uv_timer_t[] debounce timers
 ---@field checktime? fun() debounced `checktime`, set while running
 ---@field checktime_timer? uv.uv_timer_t the timer behind `checktime`
----@field poll? uv.uv_timer_t runs `checktime` every POLL_MS while attached
+---@field poll? uv.uv_timer_t looks at the files every POLL_MS while attached
+---@field looked? table<string, string|false> what the last look saw: file -> its mtime, mode and size, false when gone
 ---@field resync? fun() debounced `sync`, set while running
 ---@field running boolean the buffer autocommands and timers exist
 ---@field attached boolean a session is attached: events run `checktime`
@@ -40,18 +42,44 @@ local function debounce(fn)
   end, timer
 end
 
----@return table<string, true>
-local function wanted()
-  local dirs = {}
+---The files of the loaded, listed file buffers, each with what `checktime` compares (mtime, mode) and its size, or false
+---when it does not exist.
+---@return table<string, string|false>
+local function files()
+  local found = {}
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buflisted and vim.bo[buf].buftype == "" then
       local name = vim.api.nvim_buf_get_name(buf)
-      if name ~= "" and vim.uv.fs_stat(name) then
-        dirs[vim.fs.dirname(name)] = true
+      if name ~= "" then
+        local stat = vim.uv.fs_stat(name)
+        found[name] = stat and ("%d.%d %d %d"):format(stat.mtime.sec, stat.mtime.nsec, stat.mode, stat.size) or false
       end
     end
   end
+  return found
+end
+
+---@return table<string, true>
+local function wanted()
+  local dirs = {}
+  for name, stat in pairs(files()) do
+    if stat then
+      dirs[vim.fs.dirname(name)] = true
+    end
+  end
   return dirs
+end
+
+---The periodic look: check every buffer when a file changed, appeared or went since the last look.
+local function look()
+  if not state.attached then
+    return
+  end
+  local now = files()
+  if not vim.deep_equal(now, state.looked) then
+    state.looked = now
+    state.checktime()
+  end
 end
 
 ---Close every handle and timer and remove the buffer autocommands. Safe to call when not running.
@@ -133,10 +161,12 @@ local function attach()
   local group = vim.api.nvim_create_augroup(GROUP, { clear = true })
   vim.api.nvim_create_autocmd(EVENTS, { group = group, callback = state.resync })
   state.attached = true
-  state.poll:start(M.POLL_MS, M.POLL_MS, state.checktime)
   sync()
-  -- Events that came while detached were ignored: check every buffer once.
+  -- Events that came while detached were ignored: check every buffer once. The looks compare against what is on disk
+  -- now; this check covers it.
+  state.looked = files()
   state.checktime()
+  state.poll:start(M.POLL_MS, M.POLL_MS, vim.schedule_wrap(look))
 end
 
 ---Stop reacting to file events, keeping the handles. Safe to call when not attached.
