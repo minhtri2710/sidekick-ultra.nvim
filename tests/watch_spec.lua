@@ -111,12 +111,18 @@ local function settle()
 end
 
 ---Edit the file under its buffer, as the agent does, and deliver the change to every open handle on its directory, as
----the OS would.
+---the OS would. `checktime` sees a change by the file's mtime only (fileio.c time_differs: the nanoseconds differ, or
+---on Linux and Windows the seconds are more than 1 apart; the size is not compared), and two writes within one kernel
+---timestamp tick share an mtime (159 of 2000 back-to-back pairs in ubuntu:26.04, 0 of 2000 on macOS). So the edit sets
+---the mtime itself, 2 s past the one before, in whole seconds: every edit is a change `checktime` sees, on every OS.
 ---@param path string
 ---@param text string the new first line
 ---@return integer delivered the number of handles that got the event
 local function edit(path, text)
+  local before = assert(vim.uv.fs_stat(path))
   vim.fn.writefile({ text, "more" }, path)
+  local mtime = before.mtime.sec + 2
+  assert(vim.uv.fs_utime(path, mtime, mtime))
   local delivered = 0
   for _, watcher in pairs(started) do
     if watcher.dir == vim.fs.dirname(path) then
