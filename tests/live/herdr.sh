@@ -237,8 +237,9 @@ local function real(path)
 end
 
 -- Evidence for the foreground check of herdr's `send`: what `herdr pane process-info` reports for the pane a send goes
--- to (only shell_pid, foreground_process_group_id and each entry's pid, argv0, name; never argv, cmdline, cwd or the
--- environment), and which word, argv0 or name, matches the tool. The entry is picked as herdr.lua's `foreground` does
+-- to (only shell_pid, foreground_process_group_id and each entry's pid, argv0, name, and argv's first word where argv0
+-- is absent, as herdr.lua reads it; never other argv words, cmdline, cwd or the environment), and which word, argv0 or
+-- name, matches the tool. The entry is picked as herdr.lua's `foreground` does
 -- (not exported, so repeated here). Runs in the nvim driver, in the isolated environment, through the plugin's exec.
 local function fg_read(label, session)
   local exec, proc = require("sidekick-ultra.exec"), require("sidekick-ultra.proc")
@@ -288,8 +289,13 @@ local function fg_read(label, session)
     local found, match_err = proc.tool_of({ [tool.name] = tool }, chosen.pid, { word })
     return found or (match_err and "error " .. match_err.msg) or "nil"
   end
-  local argv0 = type(chosen.argv0) == "string" and vim.fs.basename(chosen.argv0) or nil
-  log(("EVIDENCE FG: %s match by argv0 %s, by name %s"):format(label, match(argv0), match(chosen.name)))
+  -- herdr leaves argv0 out on Linux; then argv's first word stands for it, as in herdr.lua.
+  local argv0, from = chosen.argv0, "argv0"
+  if argv0 == nil and type(chosen.argv) == "table" then
+    argv0, from = chosen.argv[1], "argv0 (argv[1])"
+  end
+  argv0 = type(argv0) == "string" and vim.fs.basename(argv0) or nil
+  log(("EVIDENCE FG: %s match by %s %s, by name %s"):format(label, from, match(argv0), match(chosen.name)))
 end
 
 -- Evidence never stops a phase: whatever fg_read throws on an answer it did not expect is logged instead.

@@ -1,6 +1,7 @@
 ---The herdr backend: sessions are herdr panes whose detected agent kind is a configured tool. nvim talks to the
 ---server it runs under (`HERDR_SOCKET_PATH` is inherited); no command passes `--session`, `--remote` or `--machine`.
----Only pids, names, ids, cwds, states and a foreground process's argv0 are read from herdr's answers, plus, for a
+---Only pids, names, ids, cwds, states and a foreground process's argv0 (argv's first word where herdr leaves argv0
+---out, as it does on Linux) are read from herdr's answers, plus, for a
 ---`cmd.exe /c <file>.cmd` front (an npm shim on Windows), its `/c` switch and that file's name, and for a node or
 ---python front, its flags up to the script word and that word's name (procname); other argv words, cmdline and
 ---environment never are.
@@ -319,7 +320,12 @@ local function tool_in_front(pane_id, tool)
     return false, front .. " (the pane's shell)"
   end
   local words = {}
-  local argv0 = type(process.argv0) == "string" and vim.fs.basename(process.argv0)
+  -- herdr fills argv0 on macOS and Windows only; on Linux argv0 is argv's first word (src/platform/linux.rs:388, :644).
+  local argv0 = process.argv0
+  if argv0 == nil and type(process.argv) == "table" then
+    argv0 = process.argv[1]
+  end
+  argv0 = type(argv0) == "string" and vim.fs.basename(argv0)
   for _, word in ipairs({ argv0, process.name, cmd_shim(process) }) do
     if type(word) == "string" then
       table.insert(words, word)
