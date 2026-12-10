@@ -25,7 +25,13 @@ local counts = { starts = 0, closes = 0 }
 ---The timers the watcher made while `hold_fs_events` is in place: real ones, kept to ask whether any is armed.
 ---@type uv.uv_timer_t[]
 local timers = {}
+---The callback of each timer started to repeat every watch.POLL_MS (the watcher's periodic tick), to run a tick at a
+---chosen moment. Neovim 0.13's vim.wait makes repeating timers too, at its own interval.
+---@type table<uv.uv_timer_t, function>
+local ticks = {}
 local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
+---The method every libuv timer shares; hold_fs_events wraps it to record the watcher's ticks.
+local timer_start = getmetatable(vim.uv.new_timer()).__index.start
 local POLL_MS = watch.POLL_MS
 ---The periodic check's interval in rows that pin another path to a reload (an event, an attach, a handle start or
 ---close): out of reach, so only that path can reload in time.
@@ -44,6 +50,12 @@ local function hold_fs_events()
     local timer = new_timer()
     table.insert(timers, timer)
     return timer
+  end
+  getmetatable(new_timer()).__index.start = function(timer, timeout, rep, callback)
+    if rep == watch.POLL_MS then
+      ticks[timer] = callback
+    end
+    return timer_start(timer, timeout, rep, callback)
   end
   vim.uv.new_fs_event = function()
     local held = {}
@@ -78,6 +90,8 @@ end
 
 local function release_fs_events()
   vim.uv.new_fs_event, vim.uv.new_timer = new_fs_event, new_timer
+  getmetatable(new_timer()).__index.start = timer_start
+  ticks = {}
   started = {}
   refused = {}
   timers = {}
@@ -574,6 +588,57 @@ describe("watch", function()
       end, 10),
       true
     )
+  end)
+
+  it("runs the user's FileChangedShell once for a file deleted before the attach", function()
+    watch.POLL_MS = 200
+    open(file_a)
+    vim.cmd("split")
+    open(file_b)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    registry.detach("herdr:claude1")
+    flush()
+    local shell = 0
+    vim.api.nvim_create_autocmd("FileChangedShell", {
+      group = vim.api.nvim_create_augroup("watch-spec-shell", { clear = true }),
+      callback = function()
+        shell = shell + 1
+      end,
+    })
+    assert(os.remove(file_a))
+    registry.attach(fake.session("herdr", "claude", 2))
+    flush()
+    -- The attach's own check reports it; the looks after it see nothing new.
+    expect.equality(
+      vim.wait(3 * watch.POLL_MS, function()
+        return shell > 0
+      end, 10),
+      true
+    )
+    expect.equality(
+      vim.wait(3 * watch.POLL_MS, function()
+        return shell > 1
+      end, 10),
+      false
+    )
+  end)
+
+  -- A tick that fired before the detach stopped its timer still runs its scheduled look after it.
+  it("checks nothing for a periodic tick that runs after the detach", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    settle()
+    local tick = vim.tbl_values(ticks)
+    expect.equality(#tick, 1)
+    registry.detach("herdr:claude1")
+    flush()
+    change(file_a, "detached")
+    tick[1]()
+    flush()
+    settle()
+    expect.equality(first_line(file_a), "one")
   end)
 
   it("leaves no autocommands or timers behind a detach when no handle was started", function()
