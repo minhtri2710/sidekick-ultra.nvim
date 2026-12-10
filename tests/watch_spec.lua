@@ -26,12 +26,20 @@ local counts = { starts = 0, closes = 0 }
 ---@type uv.uv_timer_t[]
 local timers = {}
 ---The callback of each timer started to repeat every watch.POLL_MS (the watcher's periodic tick), to run a tick at a
----chosen moment. Neovim 0.13's vim.wait makes repeating timers too, at its own interval.
+---chosen moment. Neovim 0.13's vim.wait makes repeating timers too, at the interval it is given: so no row's POLL_MS
+---(200, POLL_MS, NO_POLL_MS) may equal an interval this spec passes to vim.wait (1, 10).
 ---@type table<uv.uv_timer_t, function>
 local ticks = {}
 local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
----The method every libuv timer shares; hold_fs_events wraps it to record the watcher's ticks.
-local timer_start = getmetatable(vim.uv.new_timer()).__index.start
+---The methods every libuv timer shares; hold_fs_events wraps start to record the watcher's ticks. The timer taken to
+---reach them is closed at once.
+local timer_methods = (function()
+  local timer = assert(new_timer())
+  local methods = getmetatable(timer).__index
+  timer:close()
+  return methods
+end)()
+local timer_start = timer_methods.start
 local POLL_MS = watch.POLL_MS
 ---The periodic check's interval in rows that pin another path to a reload (an event, an attach, a handle start or
 ---close): out of reach, so only that path can reload in time.
@@ -51,7 +59,7 @@ local function hold_fs_events()
     table.insert(timers, timer)
     return timer
   end
-  getmetatable(new_timer()).__index.start = function(timer, timeout, rep, callback)
+  timer_methods.start = function(timer, timeout, rep, callback)
     if rep == watch.POLL_MS then
       ticks[timer] = callback
     end
@@ -90,7 +98,7 @@ end
 
 local function release_fs_events()
   vim.uv.new_fs_event, vim.uv.new_timer = new_fs_event, new_timer
-  getmetatable(new_timer()).__index.start = timer_start
+  timer_methods.start = timer_start
   ticks = {}
   started = {}
   refused = {}
