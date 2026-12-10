@@ -3,11 +3,16 @@
 ---blocks the loop while libuv rebuilds its FSEvents stream from the paths left. The handles stay open while no session
 ---is attached and their events are ignored; a handle closes when no open buffer needs its directory, attached or not,
 ---and every handle closes on setup(). Neovim frees what is left when it exits.
+---The OS can report a change late or never (macOS FSEvents: up to 47 s late under load; libuv rebuilds its one stream per
+---process on every handle start or close and loses what is written meanwhile), so while a session is attached the
+---watcher also runs `checktime` every POLL_MS, and after each handle it starts or closes.
 local registry = require("sidekick-ultra.registry")
 
 local M = {}
 
 local DEBOUNCE_MS = 100
+---How often the watcher checks every buffer while a session is attached, for changes no file event reported.
+M.POLL_MS = 2000
 local GROUP = "sidekick-ultra-watch"
 local SUBSCRIPTION = "sidekick-ultra-watch-sessions"
 local EVENTS = { "BufAdd", "BufDelete", "BufWipeout", "BufReadPost" }
@@ -17,6 +22,7 @@ local EVENTS = { "BufAdd", "BufDelete", "BufWipeout", "BufReadPost" }
 ---@field timers uv.uv_timer_t[] debounce timers
 ---@field checktime? fun() debounced `checktime`, set while running
 ---@field checktime_timer? uv.uv_timer_t the timer behind `checktime`
+---@field poll? uv.uv_timer_t runs `checktime` every POLL_MS while attached
 ---@field resync? fun() debounced `sync`, set while running
 ---@field running boolean the buffer autocommands and timers exist
 ---@field attached boolean a session is attached: events run `checktime`
@@ -69,10 +75,12 @@ local function sync()
     return
   end
   local dirs = wanted()
+  local changed = false
   for dir, handle in pairs(state.handles) do
     if not dirs[dir] then
       handle:close()
       state.handles[dir] = nil
+      changed = true
     end
   end
   if not state.attached then
@@ -82,7 +90,6 @@ local function sync()
     end
     return
   end
-  local started = false
   for dir in pairs(dirs) do
     if not state.handles[dir] then
       local handle = vim.uv.new_fs_event()
@@ -96,14 +103,15 @@ local function sync()
           == 0
       then
         state.handles[dir] = handle
-        started = true
+        changed = true
       elseif handle then
         handle:close()
       end
     end
   end
-  -- A file can change before its directory is watched; no event reports that change.
-  if started then
+  -- A file can change before its directory is watched, and a start or close rebuilds libuv's FSEvents stream on macOS,
+  -- losing what is written meanwhile in every watched directory; no event reports those changes.
+  if changed then
     state.checktime()
   end
 end
@@ -118,11 +126,14 @@ local function attach()
       vim.cmd("silent! checktime")
     end)
     state.resync = debounce(sync)
+    state.poll = assert(vim.uv.new_timer())
+    table.insert(state.timers, state.poll)
   end
   -- Made again on each attach: someone may have deleted it.
   local group = vim.api.nvim_create_augroup(GROUP, { clear = true })
   vim.api.nvim_create_autocmd(EVENTS, { group = group, callback = state.resync })
   state.attached = true
+  state.poll:start(M.POLL_MS, M.POLL_MS, state.checktime)
   sync()
   -- Events that came while detached were ignored: check every buffer once.
   state.checktime()
@@ -134,6 +145,7 @@ local function detach()
     return
   end
   state.attached = false
+  state.poll:stop()
   -- A reload the last attached event scheduled would run detached.
   state.checktime_timer:stop()
   if next(state.handles) == nil then

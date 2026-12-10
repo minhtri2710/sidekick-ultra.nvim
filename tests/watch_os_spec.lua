@@ -5,9 +5,11 @@ local watch = require("sidekick-ultra.watch")
 local expect = MiniTest.expect
 
 -- The spec lets the OS's file events through to the watcher (inotify, FSEvents, ReadDirectoryChangesW) and waits on
--- conditions, never on elapsed time: the watcher's own callback having run for a file, and its debounce timers having
--- fired. Each wait has this bound only to turn a hang into a failure. Reaching it means the OS kept an event from the
--- watcher for a minute, so a user would not see the reload either.
+-- conditions, never on elapsed time: the watcher's own callback having run for a file, its debounce timers having
+-- fired, a buffer having reloaded. Each wait has this bound only to turn a hang into a failure.
+-- The OS sets no bound on when it reports an edit: macOS FSEvents reported one up to 47 s late on a loaded host, and
+-- loses what is written while libuv rebuilds its stream. The watcher's periodic check covers that, so the edit row waits
+-- on the reload the user sees, not on the OS's event for the edit; the probe shows the OS reaches the watcher's callback.
 local BOUND_MS = 60000
 
 local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
@@ -53,17 +55,28 @@ local function spy()
 end
 
 ---Run what the watcher has pending: wait until each debounce timer has fired, then flush the callbacks they scheduled
----(the `checktime`), which run before the flush's own.
+---(the `checktime`), which run before the flush's own. The periodic check repeats while a session is attached and is no
+---pending work.
 local function settle()
   expect.equality(
     vim.wait(BOUND_MS, function()
       return vim.iter(timers):all(function(timer)
-        return timer:is_closing() or not timer:is_active()
+        return timer:is_closing() or not timer:is_active() or timer:get_repeat() > 0
       end)
     end, 1),
     true
   )
   fake.flush()
+end
+
+---Wait until the buffer that shows `path` shows `line` first.
+---@param path string
+---@param line string
+---@return boolean
+local function shows(path, line)
+  return vim.wait(BOUND_MS, function()
+    return vim.api.nvim_buf_get_lines(vim.fn.bufnr(path), 0, 1, false)[1] == line
+  end, 10)
 end
 
 describe("watch, on the operating system's file events", function()
@@ -109,20 +122,11 @@ describe("watch, on the operating system's file events", function()
       end, 20),
       true
     )
-    -- Run the checktime the watch start and the probe scheduled. The only write to one.txt so far came before the watch
-    -- started; if the OS reports it at all, it reports it no later than the probe it precedes (a handle gets its
-    -- directory's events in order), so from here on an event for one.txt is the edit's.
+    -- Run the checktime the watch start and the probe scheduled, then edit: the buffer reloads, by the OS's event for
+    -- the edit or, if the OS reports it late or never, by the periodic check.
     settle()
-    events["one.txt"] = nil
     vim.fn.writefile({ "edited", "more" }, file)
-    expect.equality(
-      vim.wait(BOUND_MS, function()
-        return events["one.txt"] ~= nil
-      end, 1),
-      true
-    )
-    settle()
-    expect.equality(vim.api.nvim_buf_get_lines(vim.fn.bufnr(file), 0, 1, false), { "edited" })
+    expect.equality(shows(file, "edited"), true)
   end)
 
   -- A user's path can hold an 8.3 short name (C:\Users\RUNNER~1), and the watcher then starts its handle on it. libuv
@@ -173,18 +177,8 @@ describe("watch, on the operating system's file events", function()
         true
       )
       settle()
-      for reported in pairs(events) do
-        events[reported] = nil
-      end
       vim.fn.writefile({ "edited", "more" }, sfile)
-      expect.equality(
-        vim.wait(BOUND_MS, function()
-          return count("one.txt") > 0
-        end, 1),
-        true
-      )
-      settle()
-      expect.equality(vim.api.nvim_buf_get_lines(vim.fn.bufnr(sfile), 0, 1, false), { "edited" })
+      expect.equality(shows(sfile, "edited"), true)
     end)
   end
 end)

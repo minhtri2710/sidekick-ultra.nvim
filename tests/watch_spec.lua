@@ -26,6 +26,7 @@ local counts = { starts = 0, closes = 0 }
 ---@type uv.uv_timer_t[]
 local timers = {}
 local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
+local POLL_MS = watch.POLL_MS
 
 ---Stand in for the operating system's file events: each handle is a table, not a libuv handle, and `edit` delivers
 ---the event. The OS has no bound a spec can wait out, in either direction: its delivery (macOS FSEvents takes seconds
@@ -224,6 +225,7 @@ describe("watch", function()
     watch.setup(false)
     vim.cmd("silent! %bwipeout!")
     release_fs_events()
+    watch.POLL_MS = POLL_MS
   end)
 
   it("reloads a buffer when the agent edits its file, from the first attach to the last detach", function()
@@ -318,6 +320,8 @@ describe("watch", function()
   -- in the other watched directories meanwhile is never reported (2 of 100 edits lost on 0.13.0 when another handle
   -- changed right before the edit). So a close while attached checks every buffer, as a start does.
   it("checks every buffer when it closes a handle while attached", function()
+    -- No periodic check in this row: only the close may arm a check.
+    watch.POLL_MS = 3600000
     open(file_a)
     vim.cmd("split")
     open(file_b)
