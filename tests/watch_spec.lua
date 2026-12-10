@@ -80,13 +80,41 @@ local function release_fs_events()
 end
 
 ---Whether a timer the watcher made is armed: a debounced `checktime` or resync that has yet to run. A closed timer
----is not active.
+---is not active, and a repeating one (the periodic check, armed while a session is attached) is no pending work.
 ---@return boolean
 local function armed()
   return vim.iter(timers):any(function(timer)
-    return not timer:is_closing() and timer:is_active()
+    return not timer:is_closing() and timer:is_active() and timer:get_repeat() == 0
   end)
 end
+
+---The repeat intervals of the watcher's armed repeating timers: its periodic check, while a session is attached.
+---@return integer[]
+local function polls()
+  return vim
+    .iter(timers)
+    :filter(function(timer)
+      return not timer:is_closing() and timer:is_active() and timer:get_repeat() > 0
+    end)
+    :map(function(timer)
+      return timer:get_repeat()
+    end)
+    :totable()
+end
+
+---Expect the periodic check armed, every POLL_MS, or not armed.
+---@param on boolean
+local function expect_polling(on)
+  local intervals = polls()
+  expect.equality(#intervals, on and 1 or 0)
+  if on then
+    expect.equality(intervals[1], watch.POLL_MS)
+  end
+end
+
+---How long a row waits for a reload that only the periodic check can make: a hang bound, not the interval, which
+---expect_polling pins.
+local POLL_BOUND_MS = 10000
 
 ---The watcher's timers that are not closed.
 ---@return integer
@@ -286,7 +314,32 @@ describe("watch", function()
     )
   end)
 
-  it("closes a handle the OS refused to start, and watches the other directories", function()
+  -- libuv keeps one FSEventStream per process on macOS and rebuilds it on every handle close, from "now": what is written
+  -- in the other watched directories meanwhile is never reported (2 of 100 edits lost on 0.13.0 when another handle
+  -- changed right before the edit). So a close while attached checks every buffer, as a start does.
+  it("checks every buffer when it closes a handle while attached", function()
+    open(file_a)
+    vim.cmd("split")
+    open(file_b)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    settle()
+    expect.equality(fs_event_handles(), 2)
+    -- Changed while the stream is rebuilt: no handle reports it.
+    change(file_a, "unreported")
+    vim.cmd("silent bwipeout! " .. vim.fn.bufnr(file_b))
+    expect.equality(
+      vim.wait(3000, function()
+        return fs_event_handles() == 1
+      end, 1),
+      true
+    )
+    expect.equality(armed(), true)
+    settle()
+    expect.equality(first_line(file_a), "unreported")
+  end)
+
+  it("closes a handle the OS refused to start, watches the other directories, and checks the refused one", function()
     local base = fs_event_handles()
     -- Keyed as the watcher names the directory: vim.fs.dirname's form, forward slashes on Windows.
     refused[vim.fs.dirname(file_a)] = "ENOSPC: no space left on device"
@@ -297,7 +350,14 @@ describe("watch", function()
     flush()
     expect.equality(fs_event_handles(), base + 1)
     expect.equality(reloads(file_b, "watched"), true)
-    expect_no_reload(file_a, 0)
+    -- No handle reports a's change; the periodic check reloads it.
+    expect.equality(edit(file_a, "checked"), 0)
+    expect.equality(
+      vim.wait(POLL_BOUND_MS, function()
+        return first_line(file_a) == "checked"
+      end, 10),
+      true
+    )
   end)
 
   it("follows its buffers again on the next attach after its autocommand group was deleted", function()
@@ -390,15 +450,50 @@ describe("watch", function()
     expect.equality(first_line(file_a), "one")
   end)
 
-  it("keeps the same two timers across attach and detach cycles", function()
+  it("keeps the same three timers across attach and detach cycles", function()
     open(file_a)
     for i = 1, 3 do
       registry.attach(fake.session("herdr", "claude", i))
       flush()
       registry.detach("herdr:claude" .. i)
       flush()
-      expect.equality(live_timers(), 2)
+      expect.equality(live_timers(), 3)
     end
+  end)
+
+  -- The OS can report an edit late or never: macOS FSEvents took up to 47 s on a loaded host, and libuv's one
+  -- FSEventStream per process is rebuilt on every handle start or close anywhere in Neovim (LSP file watchers too),
+  -- losing what is written meanwhile. While a session is attached the watcher checks every buffer each POLL_MS as well.
+  it("reloads a change the OS never reports, by its periodic check while a session is attached", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    settle()
+    change(file_a, "unreported")
+    expect.equality(
+      vim.wait(POLL_BOUND_MS, function()
+        return first_line(file_a) == "unreported"
+      end, 10),
+      true
+    )
+    expect_polling(true)
+  end)
+
+  it("runs its periodic check only while a session is attached, and closes it on setup", function()
+    open(file_a)
+    expect_polling(false)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    expect_polling(true)
+    registry.detach("herdr:claude1")
+    flush()
+    expect_polling(false)
+    registry.attach(fake.session("herdr", "claude", 2))
+    flush()
+    expect_polling(true)
+    watch.setup(true)
+    expect_polling(false)
+    expect.equality(live_timers(), 0)
   end)
 
   it("leaves no autocommands or timers behind a detach when no handle was started", function()
