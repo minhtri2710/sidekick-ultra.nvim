@@ -293,6 +293,8 @@ describe("watch", function()
     open(file_a)
     registry.attach(fake.session("herdr", "claude"))
     flush()
+    -- The attach's own check runs first, so only the handle start can reload b.
+    settle()
     vim.cmd("split")
     open(file_b)
     -- The watcher starts on b only after its resync debounce: this change reaches no handle.
@@ -563,6 +565,14 @@ describe("watch", function()
         return shell > 1
       end, 10),
       false
+    )
+    -- Once the file is back, the check sees it again.
+    vim.fn.writefile({ "back", "more" }, file_a)
+    expect.equality(
+      vim.wait(3 * watch.POLL_MS, function()
+        return first_line(file_a) == "back"
+      end, 10),
+      true
     )
   end)
 
