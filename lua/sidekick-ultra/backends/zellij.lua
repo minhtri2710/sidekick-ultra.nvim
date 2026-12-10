@@ -303,11 +303,15 @@ end
 ---@param tool sidekick_ultra.Tool
 ---@param opts sidekick_ultra.StartOpts
 function M.start(tool, opts)
+  -- Without the name every call would drop --session and reach whichever session zellij picks.
+  local session = vim.env.ZELLIJ_SESSION_NAME
+  if not session or session == "" then
+    return nil, errors.new("not_in_mux", "ZELLIJ_SESSION_NAME is not set; cannot start a tool in zellij")
+  end
   local prefix, env_err = exec.env_prefix(opts.env, tool.name)
   if not prefix then
     return nil, env_err
   end
-  local session = vim.env.ZELLIJ_SESSION_NAME
   local args = {
     "action",
     "new-pane",
