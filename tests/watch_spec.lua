@@ -130,8 +130,9 @@ local function expect_polling(on)
   end
 end
 
----How long a row waits for a reload that only the periodic check can make: a hang bound, not the interval, which
----expect_polling pins.
+---How long a row waits for what only the periodic check can do (a reload, a FileChangedShell or its Post): a
+---hang bound, not the interval, which expect_polling pins, so a stalled loop cannot fail it. A row that expects nothing
+---to happen waits three intervals instead: a stall only makes that wait see less.
 local POLL_BOUND_MS = 10000
 
 ---The watcher's timers that are not closed.
@@ -536,7 +537,7 @@ describe("watch", function()
     -- Changed with no event: only a check reloads it. Attached, the same wait sees one.
     change(file_a, "attached")
     expect.equality(
-      vim.wait(3 * watch.POLL_MS, function()
+      vim.wait(POLL_BOUND_MS, function()
         return first_line(file_a) == "attached"
       end, 10),
       true
@@ -569,7 +570,7 @@ describe("watch", function()
     })
     assert(os.remove(file_a))
     expect.equality(
-      vim.wait(3 * watch.POLL_MS, function()
+      vim.wait(POLL_BOUND_MS, function()
         return shell > 0
       end, 10),
       true
@@ -583,7 +584,7 @@ describe("watch", function()
     -- Once the file is back, the check sees it again.
     vim.fn.writefile({ "back", "more" }, file_a)
     expect.equality(
-      vim.wait(3 * watch.POLL_MS, function()
+      vim.wait(POLL_BOUND_MS, function()
         return first_line(file_a) == "back"
       end, 10),
       true
@@ -611,7 +612,7 @@ describe("watch", function()
     flush()
     -- The attach's own check reports it; the looks after it see nothing new.
     expect.equality(
-      vim.wait(3 * watch.POLL_MS, function()
+      vim.wait(POLL_BOUND_MS, function()
         return shell > 0
       end, 10),
       true
