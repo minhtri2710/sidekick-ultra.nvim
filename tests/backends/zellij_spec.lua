@@ -633,6 +633,17 @@ describe("zellij backend", function()
 
     before_each(inside)
 
+    it("refuses with not_in_mux and runs no zellij when ZELLIJ_SESSION_NAME is unset or empty", function()
+      for _, name in ipairs({ vim.NIL, "" }) do
+        vim.env.ZELLIJ_SESSION_NAME = name ~= vim.NIL and name or nil
+        rec = record({})
+        local session, err = start()
+        expect.equality({ session, err and err.id, #rec.calls }, { nil, "not_in_mux", 0 })
+        rec.restore()
+        rec = nil
+      end
+    end)
+
     it("splits right of nvim's pane without focus, then maps the new pane with one list-panes call", function()
       rec = record(routes(" /bin/sh"))
       local session, err = start()
