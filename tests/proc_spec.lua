@@ -225,7 +225,7 @@ describe("proc", function()
       local args = { "--headless", "--clean", "-n", "-i", "NONE", "--cmd", "sleep 30" }
       local handle, pid = vim.uv.spawn(program, { args = args }, function() end)
       MiniTest.finally(function()
-        if handle then
+        if handle and not handle:is_closing() then
           handle:kill("sigkill")
           handle:close()
         end
@@ -233,6 +233,11 @@ describe("proc", function()
       end)
       expect.equality(type(pid), "number")
       expect.equality(proc.name(pid --[[@as integer]]), vim.fs.basename(program))
+      -- The row leaves no files behind on any OS: the program is stopped, then its directory goes.
+      handle:kill("sigkill")
+      handle:close()
+      expect.equality(vim.fn.delete(dir, "rf"), 0)
+      expect.equality(vim.uv.fs_stat(dir), nil)
     end)
   end)
 
