@@ -485,6 +485,7 @@ describe("watch", function()
 
   it("runs its periodic check only while a session is attached, and closes it on setup", function()
     open(file_a)
+    local handles = fs_event_handles()
     expect_polling(false)
     registry.attach(fake.session("herdr", "claude"))
     flush()
@@ -495,9 +496,37 @@ describe("watch", function()
     registry.attach(fake.session("herdr", "claude", 2))
     flush()
     expect_polling(true)
-    watch.setup(true)
+    expect.equality(fs_event_handles(), handles + 1)
+    watch.setup(false)
     expect_polling(false)
     expect.equality(live_timers(), 0)
+    expect.equality(fs_event_handles(), handles)
+  end)
+
+  it("checks no buffer for longer than its periodic interval after the last detach", function()
+    -- A short interval, so the wait below spans three of them.
+    watch.POLL_MS = 200
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    settle()
+    -- Changed with no event: only a check reloads it. Attached, the same wait sees one.
+    change(file_a, "attached")
+    expect.equality(
+      vim.wait(3 * watch.POLL_MS, function()
+        return first_line(file_a) == "attached"
+      end, 10),
+      true
+    )
+    registry.detach("herdr:claude1")
+    flush()
+    change(file_a, "detached")
+    expect.equality(
+      vim.wait(3 * watch.POLL_MS, function()
+        return first_line(file_a) ~= "attached"
+      end, 10),
+      false
+    )
   end)
 
   it("leaves no autocommands or timers behind a detach when no handle was started", function()
