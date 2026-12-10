@@ -27,6 +27,9 @@ local counts = { starts = 0, closes = 0 }
 local timers = {}
 local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
 local POLL_MS = watch.POLL_MS
+---The periodic check's interval in rows that pin another path to a reload (an event, an attach, a handle start or
+---close): out of reach, so only that path can reload in time.
+local NO_POLL_MS = 3600000
 
 ---Stand in for the operating system's file events: each handle is a table, not a libuv handle, and `edit` delivers
 ---the event. The OS has no bound a spec can wait out, in either direction: its delivery (macOS FSEvents takes seconds
@@ -219,6 +222,8 @@ describe("watch", function()
     file_a, file_b = dir_a .. "/one.txt", dir_b .. "/two.txt"
     vim.fn.writefile({ "one" }, file_a)
     vim.fn.writefile({ "two" }, file_b)
+    -- Rows about the periodic check set its interval themselves.
+    watch.POLL_MS = NO_POLL_MS
   end)
   after_each(function()
     registry.reset()
@@ -226,6 +231,7 @@ describe("watch", function()
     vim.cmd("silent! %bwipeout!")
     release_fs_events()
     watch.POLL_MS = POLL_MS
+    pcall(vim.api.nvim_del_augroup_by_name, "watch-spec-shell")
   end)
 
   it("reloads a buffer when the agent edits its file, from the first attach to the last detach", function()
@@ -320,8 +326,6 @@ describe("watch", function()
   -- in the other watched directories meanwhile is never reported (2 of 100 edits lost on 0.13.0 when another handle
   -- changed right before the edit). So a close while attached checks every buffer, as a start does.
   it("checks every buffer when it closes a handle while attached", function()
-    -- No periodic check in this row: only the close may arm a check.
-    watch.POLL_MS = 3600000
     open(file_a)
     vim.cmd("split")
     open(file_b)
@@ -344,6 +348,7 @@ describe("watch", function()
   end)
 
   it("closes a handle the OS refused to start, watches the other directories, and checks the refused one", function()
+    watch.POLL_MS = POLL_MS
     local base = fs_event_handles()
     -- Keyed as the watcher names the directory: vim.fs.dirname's form, forward slashes on Windows.
     refused[vim.fs.dirname(file_a)] = "ENOSPC: no space left on device"
@@ -469,6 +474,7 @@ describe("watch", function()
   -- FSEventStream per process is rebuilt on every handle start or close anywhere in Neovim (LSP file watchers too),
   -- losing what is written meanwhile. While a session is attached the watcher checks every buffer each POLL_MS as well.
   it("reloads a change the OS never reports, by its periodic check while a session is attached", function()
+    watch.POLL_MS = POLL_MS
     open(file_a)
     registry.attach(fake.session("herdr", "claude"))
     flush()
@@ -484,6 +490,7 @@ describe("watch", function()
   end)
 
   it("runs its periodic check only while a session is attached, and closes it on setup", function()
+    watch.POLL_MS = POLL_MS
     open(file_a)
     local handles = fs_event_handles()
     expect_polling(false)
@@ -524,6 +531,36 @@ describe("watch", function()
     expect.equality(
       vim.wait(3 * watch.POLL_MS, function()
         return first_line(file_a) ~= "attached"
+      end, 10),
+      false
+    )
+  end)
+
+  -- checktime runs FileChangedShell on every call for a buffer whose file is gone (fileio.c keeps looking for the file
+  -- again), and the user's autocommands with it. The periodic check runs one only when a file changed since its last.
+  it("runs the user's FileChangedShell once for a deleted file, not on every periodic check", function()
+    watch.POLL_MS = 200
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    flush()
+    settle()
+    local shell = 0
+    vim.api.nvim_create_autocmd("FileChangedShell", {
+      group = vim.api.nvim_create_augroup("watch-spec-shell", { clear = true }),
+      callback = function()
+        shell = shell + 1
+      end,
+    })
+    assert(os.remove(file_a))
+    expect.equality(
+      vim.wait(3 * watch.POLL_MS, function()
+        return shell > 0
+      end, 10),
+      true
+    )
+    expect.equality(
+      vim.wait(3 * watch.POLL_MS, function()
+        return shell > 1
       end, 10),
       false
     )
