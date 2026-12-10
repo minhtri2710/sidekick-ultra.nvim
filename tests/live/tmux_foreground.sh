@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Live run of the tmux backend's foreground rule, on macOS or Linux, against a private tmux server and stub programs.
 # Not part of make check. Needs SKU_LIVE=1, SKU_NODE (the absolute path of a node binary, with npx beside it or on PATH),
 # SKU_BASH (the absolute path of a bash binary that still runs when copied: macOS kills a copy of /bin/bash, so give it
@@ -44,6 +44,15 @@
 # macOS npm, the npx row's session leader, stays stuck exiting while its toolstub runs on; on Linux dash does not hang
 # up the background row's job. So the teardown sends TERM, by recorded pid, to each one still running after
 # kill-server, waits up to 5s, and fails the run for each one left.
+# Bash only, and not in POSIX mode (sh): refuse at once, before anything runs, rather than fail halfway.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in
+  :* | *posix*)
+    echo "refusing: run this script with bash, not sh" >&2
+    exit 2
+    ;;
+esac
+# POSIX mode on purpose: command substitutions then inherit set -e, as under sh (bash 3.2 has no inherit_errexit).
+set -o posix
 set -eu
 
 [ "${SKU_LIVE:-}" = 1 ] || {
@@ -54,12 +63,6 @@ set -eu
 R=/tmp/sku-live-tmux-fg
 here=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$here/../.." && pwd -P)
-case "$REPO" in
-  *[!A-Za-z0-9/._-]*)
-    echo "refusing: repo path has characters that cannot be typed into a pane shell safely: $REPO" >&2
-    exit 2
-    ;;
-esac
 
 say() { printf '+ %s\n' "$*" >&2; }
 die() {
@@ -97,15 +100,13 @@ USER_NAME=$(id -un)
 # npm runs offline from its own cache under the root: the npx row runs a bin from $R/work/node_modules only.
 # No UTF-8 locale on purpose: no LANG, or LANG=$SKU_LIVE_LANG when that is set (C, say). A tmux client whose locale is
 # not UTF-8 prints every tab of a list as "_" unless it is given -u, which the backend passes; the run checks that too.
-LANG_WORD=
-[ -z "${SKU_LIVE_LANG:-}" ] || LANG_WORD="LANG=$SKU_LIVE_LANG"
-TM_ENV="-i HOME=$R/home TMPDIR=$R/tmp TMUX_TMPDIR=$R/tmp PATH=$ISO_PATH $LANG_WORD TERM=xterm-256color
-  SHELL=/bin/sh USER=$USER_NAME LOGNAME=$USER_NAME npm_config_cache=$R/npmcache npm_config_offline=true
-  npm_config_update_notifier=false"
+TM_ENV=(-i HOME="$R/home" TMPDIR="$R/tmp" TMUX_TMPDIR="$R/tmp" PATH="$ISO_PATH" TERM=xterm-256color SHELL=/bin/sh
+  USER="$USER_NAME" LOGNAME="$USER_NAME" npm_config_cache="$R/npmcache" npm_config_offline=true
+  npm_config_update_notifier=false)
+[ -z "${SKU_LIVE_LANG:-}" ] || TM_ENV+=(LANG="$SKU_LIVE_LANG")
 
 tm_env() {
-  # shellcheck disable=SC2086
-  env $TM_ENV "$@"
+  env "${TM_ENV[@]}" "$@"
 }
 
 tm() {
@@ -135,12 +136,14 @@ record_started() {
   record_tree "$srv"
 }
 # The recorded processes still running.
+# shellcheck disable=SC2329 # called only from cleanup, which the trap runs (see cleanup below)
 still_running() {
   for w in $STARTED; do
     if [ "$(started_at "${w%%=*}")" = "${w#*=}" ]; then echo "$w"; fi
   done
 }
 
+# shellcheck disable=SC2329 # run by the EXIT/INT/TERM trap below; shellcheck 0.12 misses a trap handler when the script ends in exit
 cleanup() {
   status=$?
   trap - EXIT INT TERM

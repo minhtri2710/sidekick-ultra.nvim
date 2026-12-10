@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Live run of the zellij backend against a private zellij session and stub agent CLIs. Not part of `make check`.
 # Needs SKU_LIVE=1 and SKU_NODE, the absolute path of a node binary (the run stops at the preflight without it).
 #
@@ -47,6 +47,15 @@
 #
 # It never lists or touches another session: every zellij call runs under `env -i` with ZELLIJ_SOCKET_DIR under the
 # root, so the Human's sessions are not even visible. It never runs kill-all-sessions or delete-all-sessions.
+# Bash only, and not in POSIX mode (sh): refuse at once, before anything runs, rather than fail halfway.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in
+  :* | *posix*)
+    echo "refusing: run this script with bash, not sh" >&2
+    exit 2
+    ;;
+esac
+# POSIX mode on purpose: command substitutions then inherit set -e, as under sh (bash 3.2 has no inherit_errexit).
+set -o posix
 set -eu
 
 [ "${SKU_LIVE:-}" = 1 ] || {
@@ -60,12 +69,8 @@ SX=skulive-x
 S=skulive
 here=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$here/../.." && pwd -P)
-case "$REPO" in
-  *[!A-Za-z0-9/._-]*)
-    echo "refusing: repo path has characters that cannot be typed into a pane shell safely: $REPO" >&2
-    exit 2
-    ;;
-esac
+# shellcheck source-path=SCRIPTDIR source=shq.bash
+. "$here/shq.bash"
 
 say() { printf '+ %s\n' "$*" >&2; }
 die() {
@@ -86,19 +91,17 @@ CREATED=0
 # bin directory, so the real claude and codex CLIs are not reachable even if a stub goes missing.
 ISO_PATH="$R/bin:/usr/bin:/bin"
 
-# The one environment every zellij client, the server and the nvim driver run in, as `env` words: an allowlist, `env -i`
-# plus explicit assignments. A `-u` blocklist can never be complete (ENV, BASH_ENV, PROMPT_COMMAND, exported bash
-# functions and names we do not know would get through). Every value is a plain word (the root is a literal path, the
-# user name comes from `id -un`), so none has a space or a glob character and the unquoted expansions below split
-# correctly. ZELLIJ_SOCKET_DIR is what keeps the Human's sessions out of reach.
+# The one environment every zellij client, the server and the nvim driver run in, as `env` arguments: an allowlist,
+# `env -i` plus explicit assignments. A `-u` blocklist can never be complete (ENV, BASH_ENV, PROMPT_COMMAND, exported
+# bash functions and names we do not know would get through). One array element per argument, so a value may hold any
+# character. ZELLIJ_SOCKET_DIR is what keeps the Human's sessions out of reach.
 USER_NAME=$(id -un) || die "preflight: id -un failed"
-Z_ENV="-i HOME=$R/home TMPDIR=$R/tmp XDG_CONFIG_HOME=$R/xdg/config XDG_DATA_HOME=$R/xdg/data
-  XDG_STATE_HOME=$R/xdg/state XDG_CACHE_HOME=$R/xdg/cache ZELLIJ_SOCKET_DIR=$R/sock PATH=$ISO_PATH
-  USER=$USER_NAME LOGNAME=$USER_NAME LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/sh"
+Z_ENV=(-i HOME="$R/home" TMPDIR="$R/tmp" XDG_CONFIG_HOME="$R/xdg/config" XDG_DATA_HOME="$R/xdg/data"
+  XDG_STATE_HOME="$R/xdg/state" XDG_CACHE_HOME="$R/xdg/cache" ZELLIJ_SOCKET_DIR="$R/sock" PATH="$ISO_PATH"
+  USER="$USER_NAME" LOGNAME="$USER_NAME" LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/sh)
 
 z_env() {
-  # shellcheck disable=SC2086
-  env $Z_ENV "$@"
+  env "${Z_ENV[@]}" "$@"
 }
 
 Z() {
@@ -111,7 +114,7 @@ ZA() {
 }
 
 # Only kill-session, and only of the session names this script can have made. Never kill-all-sessions.
-# shellcheck disable=SC2329
+# shellcheck disable=SC2329 # run by the EXIT/INT/TERM trap below; shellcheck 0.12 misses a trap handler when the script ends in exit
 cleanup() {
   status=$?
   trap - EXIT INT TERM
@@ -156,9 +159,9 @@ exec -a $2 /bin/dd bs=1 $3 2>/dev/null
 EOF
   chmod +x "$R/bin/$1"
 }
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016 # $base is the stub's own variable, expanded when the stub runs
 make_stub claude claude 'of="$base.bytes"'
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016 # $base is the stub's own variable, expanded when the stub runs
 make_stub codex codex 'of="$base.bytes"'
 make_stub gone claude 'count=1 of=/dev/null'
 
@@ -751,7 +754,8 @@ layout_ok() { # <form>
     echo "layout form $form_: list-panes stayed empty" >&2
     return 1
   }
-  ids=""
+  # The pane ids, in this order, become the positional parameters ($form_ holds the form).
+  set --
   for name in sku-nvim sku-claude sku-codex sku-gone sku-shell sku-gemini sku-qwen; do
     id=$(jf "layout check ($form_)" byname "$name") || return 1
     if [ -z "$id" ]; then
@@ -765,10 +769,8 @@ layout_ok() { # <form>
       echo "layout form $form_: pane $name is $cols columns wide (a tab without a real size?)" >&2
       return 1
     fi
-    ids="$ids $id"
+    set -- "$@" "$id"
   done
-  # shellcheck disable=SC2086
-  set -- $ids
   t_nvim=$(jf "layout check ($form_)" tabof "$1") || return 1
   t_claude=$(jf "layout check ($form_)" tabof "$2") || return 1
   t_codex=$(jf "layout check ($form_)" tabof "$3") || return 1
@@ -790,11 +792,12 @@ layout_ok() { # <form>
 
 # Create the session with one form (bounded by a 20 s alarm in case a form waits for a terminal), then check it.
 LAYOUT_FORM=
-for attempt in "layout-flag skulive" "options-flag skulive-b" "config-default skulive-c"; do
-  # shellcheck disable=SC2086
-  set -- $attempt
-  form=$1
-  S=$2
+for form in layout-flag options-flag config-default; do
+  case "$form" in
+    layout-flag) S=skulive ;;
+    options-flag) S=skulive-b ;;
+    config-default) S=skulive-c ;;
+  esac
   write_config "$form"
   set +e
   case "$form" in
@@ -896,13 +899,13 @@ nv basic
 # --- drive nvim inside the mux: typed into the sku-nvim pane, which gives it ZELLIJ and ZELLIJ_PANE_ID --------------------
 # The command is typed into the pane's own shell, which expands the ZELLIJ variables there. Everything else is passed
 # through `env -i`, so nvim gets the same allowlist as the outside phase.
-# The unquoted echo folds the newline of Z_ENV into a space; the typed command must be one line.
-# shellcheck disable=SC2086,SC2116
-Z_WORDS=$(echo $Z_ENV)
-# shellcheck disable=SC2016
-CMD="env $Z_WORDS"' ZELLIJ="$ZELLIJ" ZELLIJ_SESSION_NAME="$ZELLIJ_SESSION_NAME" ZELLIJ_PANE_ID="$ZELLIJ_PANE_ID"'
-CMD="$CMD SKU_REPO=$REPO SKU_OUT=$R/out/start.txt SKU_PHASE=start SKU_CWD=$R/work SKU_OUTDIR=$R/out SKU_CLAUDE_PANE=$PANE_A"
-CMD="$CMD $NVIM --headless -u NONE -i NONE -l $R/drive.lua"
+# shq quotes every word, so the typed command is one line whatever the values hold.
+ENV_WORDS='' REST_WORDS=''
+shq ENV_WORDS env "${Z_ENV[@]}"
+shq REST_WORDS SKU_REPO="$REPO" SKU_OUT="$R/out/start.txt" SKU_PHASE=start SKU_CWD="$R/work" SKU_OUTDIR="$R/out" \
+  SKU_CLAUDE_PANE="$PANE_A" "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua"
+# shellcheck disable=SC2016 # the ZELLIJ variables are left for the pane's own shell to expand
+CMD="$ENV_WORDS"' ZELLIJ="$ZELLIJ" ZELLIJ_SESSION_NAME="$ZELLIJ_SESSION_NAME" ZELLIJ_PANE_ID="$ZELLIJ_PANE_ID" '"$REST_WORDS"
 ZA write-chars --pane-id "terminal_$PANE_C" -- "$CMD" || die "inside phase: typing the nvim command into the sku-nvim pane"
 ZA send-keys --pane-id "terminal_$PANE_C" Enter || die "inside phase: pressing Enter in the sku-nvim pane"
 n=0

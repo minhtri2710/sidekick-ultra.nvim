@@ -29,6 +29,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/sku-test-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 # perl's alarm survives exec, so it bounds nvim at 300 s (macOS has no timeout(1)).
+# shellcheck disable=SC2016 # the perl code's $ARGV and $! are perl's, not the shell's
 PATH="$root/tests/bin:/usr/bin:/bin" \
   HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" \
   XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" \

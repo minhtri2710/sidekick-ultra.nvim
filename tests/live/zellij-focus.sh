@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Live run of the zellij backend's focus across tabs, with a real client attached. Not part of `make check`. Needs
 # SKU_LIVE=1.
 #
@@ -24,6 +24,15 @@
 #
 # It never lists or touches another session: every zellij call runs under `env -i` with ZELLIJ_SOCKET_DIR under the
 # root. It kills only the client pid it started and kill-session only its own session; never kill-all-sessions.
+# Bash only, and not in POSIX mode (sh): refuse at once, before anything runs, rather than fail halfway.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in
+  :* | *posix*)
+    echo "refusing: run this script with bash, not sh" >&2
+    exit 2
+    ;;
+esac
+# POSIX mode on purpose: command substitutions then inherit set -e, as under sh (bash 3.2 has no inherit_errexit).
+set -o posix
 set -eu
 
 [ "${SKU_LIVE:-}" = 1 ] || {
@@ -35,6 +44,8 @@ R=/tmp/sku-live-zellij-focus
 S=skufocus
 here=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$here/../.." && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=shq.bash
+. "$here/shq.bash"
 
 say() { printf '+ %s\n' "$*" >&2; }
 die() {
@@ -54,30 +65,19 @@ CREATED=0
 CLIENT_PID=
 ISO_PATH="$R/bin:/usr/bin:/bin"
 USER_NAME=$(id -un) || die "preflight: id -un failed"
-# These go unquoted into shell command lines: the client's (run by script(1)) and the one typed into a pane.
-for word in "$REPO" "$ZBIN" "$NVIM" "$USER_NAME"; do
-  case "$word" in
-    *[!A-Za-z0-9/._-]*)
-      echo "refusing: '$word' has characters that cannot go into a shell command line safely" >&2
-      exit 2
-      ;;
-  esac
-done
 # A UTF-8 locale the system has: a minimal Linux has C.UTF-8 and not en_US.UTF-8; macOS has en_US.UTF-8.
 case "$(uname -s)" in
   Linux) LOCALE=C.UTF-8 ;;
   *) LOCALE=en_US.UTF-8 ;;
 esac
-# The allowlist environment of every zellij call, the client and nvim, as in tests/live/zellij.sh: plain words only.
-Z_ENV="-i HOME=$R/home TMPDIR=$R/tmp XDG_CONFIG_HOME=$R/xdg/config XDG_DATA_HOME=$R/xdg/data
-  XDG_STATE_HOME=$R/xdg/state XDG_CACHE_HOME=$R/xdg/cache ZELLIJ_SOCKET_DIR=$R/sock PATH=$ISO_PATH
-  USER=$USER_NAME LOGNAME=$USER_NAME LANG=$LOCALE TERM=xterm-256color SHELL=/bin/sh"
-# shellcheck disable=SC2086,SC2116
-Z_WORDS=$(echo $Z_ENV)
+# The allowlist environment of every zellij call, the client and nvim, as in tests/live/zellij.sh: one array element
+# per `env` argument.
+Z_ENV=(-i HOME="$R/home" TMPDIR="$R/tmp" XDG_CONFIG_HOME="$R/xdg/config" XDG_DATA_HOME="$R/xdg/data"
+  XDG_STATE_HOME="$R/xdg/state" XDG_CACHE_HOME="$R/xdg/cache" ZELLIJ_SOCKET_DIR="$R/sock" PATH="$ISO_PATH"
+  USER="$USER_NAME" LOGNAME="$USER_NAME" LANG="$LOCALE" TERM=xterm-256color SHELL=/bin/sh)
 
 z_env() {
-  # shellcheck disable=SC2086
-  env $Z_ENV "$@"
+  env "${Z_ENV[@]}" "$@"
 }
 Z() {
   say zellij "$@"
@@ -87,7 +87,7 @@ ZA() {
   Z --session "$S" action "$@"
 }
 
-# shellcheck disable=SC2329
+# shellcheck disable=SC2329 # run by the EXIT/INT/TERM trap below; shellcheck 0.12 misses a trap handler when the script ends in exit
 cleanup() {
   status=$?
   trap - EXIT INT TERM
@@ -248,9 +248,11 @@ echo "panes: nvim=terminal_$PANE_N claude=terminal_$PANE_A codex=terminal_$PANE_
 # The client. script(1) gives it a pseudo-terminal; with a pipe on script's stdin the pty has no size, so stty sets one.
 # Its keyboard is the FIFO, held open on fd 8 so that cat never reads end-of-file. script(1) takes its arguments in two
 # forms: util-linux runs `$SHELL -c CMD` from -c and takes the file last, and needs -f to flush the typescript after
-# each write (the checks read it while it grows); macOS (BSD) takes the file, then the command and its arguments. Every
-# word of CLIENT_CMD is plain (the allowlist and the checks above), so the one sh -c string serves both forms.
-CLIENT_CMD="stty rows 40 cols 140; exec env $Z_WORDS $ZBIN --config-dir $R/config --data-dir $R/data attach $S"
+# each write (the checks read it while it grows); macOS (BSD) takes the file, then the command and its arguments.
+# CLIENT_CMD is quoted by shq, so the one sh -c string serves both forms.
+CLIENT_CMD=''
+shq CLIENT_CMD env "${Z_ENV[@]}" "$ZBIN" --config-dir "$R/config" --data-dir "$R/data" attach "$S"
+CLIENT_CMD="stty rows 40 cols 140; exec $CLIENT_CMD"
 mkfifo "$R/keys"
 if "$SCRIPT" --version 2>/dev/null | grep -q util-linux; then
   say script -q -f -c "..." "$R/out/screen" "(util-linux; zellij attach $S)"
@@ -347,10 +349,12 @@ after_focus observe "observe (client has not typed)" "$PANE_A" sku-claude "$off"
 # --- inside: typed at the client, which runs nvim inside the mux ------------------------------------------------------
 before_focus inside
 # The client types the command into the sku-nvim shell and presses Enter (CR); that shell expands the ZELLIJ variables.
-# shellcheck disable=SC2016
-CMD="env $Z_WORDS"' ZELLIJ="$ZELLIJ" ZELLIJ_SESSION_NAME="$ZELLIJ_SESSION_NAME" ZELLIJ_PANE_ID="$ZELLIJ_PANE_ID"'
-CMD="$CMD SKU_REPO=$REPO SKU_OUT=$R/out/inside.txt SKU_PHASE=inside SKU_SESSION=$S SKU_PANE=$PANE_B SKU_TOOL=codex"
-CMD="$CMD $NVIM --headless -u NONE -i NONE -l $R/drive.lua"
+ENV_WORDS='' REST_WORDS=''
+shq ENV_WORDS env "${Z_ENV[@]}"
+shq REST_WORDS SKU_REPO="$REPO" SKU_OUT="$R/out/inside.txt" SKU_PHASE=inside SKU_SESSION="$S" SKU_PANE="$PANE_B" \
+  SKU_TOOL=codex "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua"
+# shellcheck disable=SC2016 # the ZELLIJ variables are left for the pane's own shell to expand
+CMD="$ENV_WORDS"' ZELLIJ="$ZELLIJ" ZELLIJ_SESSION_NAME="$ZELLIJ_SESSION_NAME" ZELLIJ_PANE_ID="$ZELLIJ_PANE_ID" '"$REST_WORDS"
 off=$(screen_size)
 say type the inside command at the client
 printf '%s\r' "$CMD" >&8

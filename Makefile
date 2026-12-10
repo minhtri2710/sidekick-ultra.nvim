@@ -3,13 +3,22 @@
 fmt:
 	stylua --check lua tests
 
-# shellcheck at warning and above on every shell script: a real defect (as SC2337, a pipe's status under pipefail)
-# fails, while its info notes stay out of the gate.
-SHELL_SCRIPTS = scripts/nvim-floor scripts/test tests/bin/herdr tests/bin/rex tests/bin/tmux tests/bin/zellij tests/live/*.sh
+# shellcheck at its default level on every shell script: any note fails, info and style included. A note that does not
+# apply is disabled on its line with the reason beside it; scripts/shellcheck-reasons fails a directive without one.
+# -x follows the live scripts' source of tests/live/shq.bash.
+SHELL_SCRIPTS = scripts/nvim-floor scripts/shellcheck-reasons scripts/test tests/bin/herdr tests/bin/rex tests/bin/tmux \
+  tests/bin/zellij tests/live/*.sh tests/live/shq.bash
 
+# The live scripts are bash, one way for all: each starts with #!/usr/bin/env bash and refuses sh. shq-check reads the
+# quoting they type into pane shells back under this host's /bin/sh (dash on Ubuntu).
 lint:
 	selene lua tests
-	shellcheck -S warning $(SHELL_SCRIPTS)
+	shellcheck -x $(SHELL_SCRIPTS)
+	scripts/shellcheck-reasons $(SHELL_SCRIPTS)
+	for f in tests/live/*.sh; do \
+	  [ "$$(head -n 1 "$$f")" = '#!/usr/bin/env bash' ] || { echo "$$f: the first line must be #!/usr/bin/env bash" >&2; exit 1; }; \
+	done
+	tests/live/shq-check.sh
 
 # lua-language-server checks the LuaCATS annotations of lua/ against the runtime of the nvim on PATH; any warning
 # fails. Not $NVIM: inside :terminal Neovim sets it to its own server address.

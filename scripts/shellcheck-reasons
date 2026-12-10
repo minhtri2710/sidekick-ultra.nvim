@@ -1,0 +1,28 @@
+#!/bin/sh
+# Fails for each "# shellcheck disable=" directive in the given files that does not give its reason on the same line:
+# "# shellcheck disable=SC2016 # <why the note does not apply here>". A directive without one hides a note nobody
+# checked. Usage: scripts/shellcheck-reasons <file>...
+set -eu
+
+[ "$#" -gt 0 ] || {
+  echo "usage: scripts/shellcheck-reasons <file>..." >&2
+  exit 2
+}
+bad=0
+for f in "$@"; do
+  [ -r "$f" ] || {
+    echo "$f: cannot read" >&2
+    exit 2
+  }
+  # Every directive line (a comment that starts with "shellcheck disable="), minus those with " # <reason>" after the
+  # codes.
+  if grep -n -E '^[[:space:]]*#[[:space:]]*shellcheck[[:space:]]+disable=' "$f" |
+    grep -v -E '^[0-9]+:[[:space:]]*#[[:space:]]*shellcheck[[:space:]]+disable=SC[0-9]+(,SC[0-9]+)*[[:space:]]+#[[:space:]]*[^[:space:]]' |
+    sed "s|^|$f:|" | grep .; then
+    bad=1
+  fi
+done
+if [ "$bad" = 1 ]; then
+  echo "shellcheck-reasons: each directive above needs its reason on the same line: # shellcheck disable=SCxxxx # <why>" >&2
+fi
+exit "$bad"

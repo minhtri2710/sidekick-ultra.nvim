@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Live run of the herdr backend against an isolated herdr server and stub agent CLIs. Not part of `make check`.
 #
 # What it does: starts `herdr server` under the literal root /tmp/sku-live-herdr (own HOME, XDG dirs, config and
@@ -20,6 +20,15 @@
 # expected hash: a mismatch refuses before any exec. A hash that changed during the run prints `EVIDENCE MIXED`.
 #
 # It never passes --session, --remote or --machine, and never touches ~/.config/herdr, ~/.herdr or any other socket.
+# Bash only, and not in POSIX mode (sh): refuse at once, before anything runs, rather than fail halfway.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in
+  :* | *posix*)
+    echo "refusing: run this script with bash, not sh" >&2
+    exit 2
+    ;;
+esac
+# POSIX mode on purpose: command substitutions then inherit set -e, as under sh (bash 3.2 has no inherit_errexit).
+set -o posix
 set -eu
 
 [ "${SKU_LIVE:-}" = 1 ] || {
@@ -30,12 +39,8 @@ set -eu
 R=/tmp/sku-live-herdr
 here=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$here/../.." && pwd -P)
-case "$REPO" in
-  *[!A-Za-z0-9/._-]*)
-    echo "refusing: repo path has characters that cannot be typed into a pane shell safely: $REPO" >&2
-    exit 2
-    ;;
-esac
+# shellcheck source-path=SCRIPTDIR source=shq.bash
+. "$here/shq.bash"
 
 say() { printf '+ %s\n' "$*" >&2; }
 die() {
@@ -67,19 +72,18 @@ SOCK="$R/herdr.sock"
 # bin directory, so the real claude and codex CLIs are not reachable even if a stub goes missing.
 ISO_PATH="$R/bin:/usr/bin:/bin"
 
-# The one environment every herdr client, the server and the nvim driver run in, as `env` words: an allowlist, `env -i`
-# plus explicit assignments. A `-u` blocklist can never be complete (ENV, BASH_ENV, PROMPT_COMMAND, exported bash
-# functions such as BASH_FUNC_claude%% and names we do not know would get through), and any of them could change PATH or
-# shadow a stub. Every value is a plain word (the root is a literal path, the user name comes from `id -un`), so none has
-# a space or a glob character and the unquoted expansions below split correctly. LANG is for the stub's non-ASCII OSC title.
+# The one environment every herdr client, the server and the nvim driver run in, as `env` arguments: an allowlist,
+# `env -i` plus explicit assignments. A `-u` blocklist can never be complete (ENV, BASH_ENV, PROMPT_COMMAND, exported
+# bash functions such as BASH_FUNC_claude%% and names we do not know would get through), and any of them could change
+# PATH or shadow a stub. One array element per argument, so a value may hold any character. LANG is for the stub's
+# non-ASCII OSC title.
 USER_NAME=$(id -un)
-HX_ENV="-i HOME=$R/home XDG_CONFIG_HOME=$R/config XDG_STATE_HOME=$R/state XDG_DATA_HOME=$R/data XDG_CACHE_HOME=$R/cache
-  HERDR_CONFIG_PATH=$R/config/herdr/config.toml HERDR_SOCKET_PATH=$SOCK PATH=$ISO_PATH
-  USER=$USER_NAME LOGNAME=$USER_NAME TMPDIR=$R/tmp LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/sh"
+HX_ENV=(-i HOME="$R/home" XDG_CONFIG_HOME="$R/config" XDG_STATE_HOME="$R/state" XDG_DATA_HOME="$R/data"
+  XDG_CACHE_HOME="$R/cache" HERDR_CONFIG_PATH="$R/config/herdr/config.toml" HERDR_SOCKET_PATH="$SOCK" PATH="$ISO_PATH"
+  USER="$USER_NAME" LOGNAME="$USER_NAME" TMPDIR="$R/tmp" LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/sh)
 
 hx_env() {
-  # shellcheck disable=SC2086
-  env $HX_ENV "$@"
+  env "${HX_ENV[@]}" "$@"
 }
 
 hx() {
@@ -87,6 +91,7 @@ hx() {
   hx_env "$HERDR" "$@"
 }
 
+# shellcheck disable=SC2329 # run by the EXIT/INT/TERM trap below; shellcheck 0.12 misses a trap handler when the script ends in exit
 cleanup() {
   status=$?
   trap - EXIT INT TERM
@@ -526,11 +531,10 @@ help_of list pane list --help
 
 # --- server ---------------------------------------------------------------------------------------------------
 
-# Inline `env` with $HX_ENV, not the hx_env function: a backgrounded function runs in a subshell, so $! would be the
+# Inline `env` with HX_ENV, not the hx_env function: a backgrounded function runs in a subshell, so $! would be the
 # subshell's pid. `env` execs herdr, so $! is the server's own pid, which is the only pid the teardown ever signals.
 say herdr server '(background, log in' "$R/server.log)"
-# shellcheck disable=SC2086
-env $HX_ENV "$HERDR" server >"$R/server.log" 2>&1 &
+env "${HX_ENV[@]}" "$HERDR" server >"$R/server.log" 2>&1 &
 SERVER_PID=$!
 echo "$SERVER_PID" >"$R/server.pid"
 
@@ -587,7 +591,9 @@ sleep 1
 nv blocked
 
 # --- drive nvim inside the mux: typed into pane C, which gives it HERDR_PANE_ID and TERM_PROGRAM=herdr -----------
-CMD="SKU_REPO=$REPO SKU_OUT=$R/out/start.txt SKU_PHASE=start SKU_CWD=$R/work SKU_CLAUDE_PANE=$PANE_A SKU_CODEX_PANE=$PANE_B $NVIM --headless -u NONE -i NONE -l $R/drive.lua"
+CMD=''
+shq CMD SKU_REPO="$REPO" SKU_OUT="$R/out/start.txt" SKU_PHASE=start SKU_CWD="$R/work" SKU_CLAUDE_PANE="$PANE_A" \
+  SKU_CODEX_PANE="$PANE_B" "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua"
 hx pane run "$PANE_C" "$CMD"
 n=0
 until grep -q '^DONE' "$R/out/start.txt" 2>/dev/null; do

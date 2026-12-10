@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Live run of the tmux backend against a private tmux server and stub agent CLIs. Not part of `make check`.
 # Needs SKU_LIVE=1 and SKU_NODE, the absolute path of a node binary (the run stops at the preflight without it).
 #
@@ -19,6 +19,15 @@
 # `#!/usr/bin/python3`) and `qwen` (a node script, `#!/usr/bin/env node`, run by a symlink named node to the SKU_NODE node
 # binary). They run as their interpreter, so discovery must read the script name through one `ps` call. They read stdin
 # and never print their own arguments; the driver logs only the session fields and the interpreter's process name.
+# Bash only, and not in POSIX mode (sh): refuse at once, before anything runs, rather than fail halfway.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in
+  :* | *posix*)
+    echo "refusing: run this script with bash, not sh" >&2
+    exit 2
+    ;;
+esac
+# POSIX mode on purpose: command substitutions then inherit set -e, as under sh (bash 3.2 has no inherit_errexit).
+set -o posix
 set -eu
 
 [ "${SKU_LIVE:-}" = 1 ] || {
@@ -29,12 +38,8 @@ set -eu
 R=/tmp/sku-live-tmux
 here=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$here/../.." && pwd -P)
-case "$REPO" in
-  *[!A-Za-z0-9/._-]*)
-    echo "refusing: repo path has characters that cannot be typed into a pane shell safely: $REPO" >&2
-    exit 2
-    ;;
-esac
+# shellcheck source-path=SCRIPTDIR source=shq.bash
+. "$here/shq.bash"
 
 say() { printf '+ %s\n' "$*" >&2; }
 die() {
@@ -57,17 +62,16 @@ SOCK="$R/tmux.sock"
 # directory, so the real claude and codex CLIs are not reachable even if a stub goes missing.
 ISO_PATH="$R/bin:/usr/bin:/bin"
 
-# The one environment every tmux client, the server and the nvim driver run in, as `env` words: an allowlist, `env -i`
-# plus explicit assignments. A `-u` blocklist can never be complete. TMUX_TMPDIR sits under the root, so even a call
-# that forgot -S could only reach a socket inside the root. Every value is a plain word (the root is a literal path,
-# the user name comes from `id -un`), so none has a space or a glob character and the unquoted expansions split right.
+# The one environment every tmux client, the server and the nvim driver run in, as `env` arguments: an allowlist,
+# `env -i` plus explicit assignments. A `-u` blocklist can never be complete. TMUX_TMPDIR sits under the root, so even a
+# call that forgot -S could only reach a socket inside the root. One array element per argument, so a value may hold
+# any character.
 USER_NAME=$(id -un)
-TM_ENV="-i HOME=$R/home TMPDIR=$R/tmp TMUX_TMPDIR=$R/tmp PATH=$ISO_PATH LANG=en_US.UTF-8 TERM=xterm-256color
-  SHELL=/bin/sh USER=$USER_NAME LOGNAME=$USER_NAME"
+TM_ENV=(-i HOME="$R/home" TMPDIR="$R/tmp" TMUX_TMPDIR="$R/tmp" PATH="$ISO_PATH" LANG=en_US.UTF-8 TERM=xterm-256color
+  SHELL=/bin/sh USER="$USER_NAME" LOGNAME="$USER_NAME")
 
 tm_env() {
-  # shellcheck disable=SC2086
-  env $TM_ENV "$@"
+  env "${TM_ENV[@]}" "$@"
 }
 
 # Every tmux call of this script: the private socket, no config file.
@@ -76,6 +80,7 @@ tm() {
   tm_env "$TMUX_BIN" -S "$SOCK" -f /dev/null "$@"
 }
 
+# shellcheck disable=SC2329 # run by the EXIT/INT/TERM trap below; shellcheck 0.12 misses a trap handler when the script ends in exit
 cleanup() {
   status=$?
   trap - EXIT INT TERM
@@ -496,7 +501,10 @@ nv basic
 nv noserver
 
 # --- drive nvim inside the mux: typed into pane C, which gives it TMUX, TMUX_PANE and TERM_PROGRAM=tmux ----------------
-CMD="SKU_REPO=$REPO SKU_OUT=$R/out/start.txt SKU_PHASE=start SKU_SOCK=$SOCK SKU_CWD=$R/work SKU_CLAUDE_PANE=$PANE_A SKU_CODEX_PANE=$PANE_B SKU_SHELL_PANE=$PANE_C /usr/bin/perl -e 'alarm 90; exec @ARGV' -- $NVIM --headless -u NONE -i NONE -l $R/drive.lua"
+CMD=''
+shq CMD SKU_REPO="$REPO" SKU_OUT="$R/out/start.txt" SKU_PHASE=start SKU_SOCK="$SOCK" SKU_CWD="$R/work" \
+  SKU_CLAUDE_PANE="$PANE_A" SKU_CODEX_PANE="$PANE_B" SKU_SHELL_PANE="$PANE_C" /usr/bin/perl -e 'alarm 90; exec @ARGV' -- \
+  "$NVIM" --headless -u NONE -i NONE -l "$R/drive.lua"
 tm send-keys -t "$PANE_C" -l "$CMD"
 tm send-keys -t "$PANE_C" Enter
 n=0
