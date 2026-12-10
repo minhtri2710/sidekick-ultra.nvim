@@ -185,11 +185,28 @@ describe("command", function()
   end)
 
   describe("setup", function()
-    it("describes the command with the backend names", function()
+    -- Where nvim_get_commands puts a Lua command's desc: in `definition` on 0.11 and 0.12, in its own `desc` field
+    -- (and an empty `definition`) from 0.13, whose news.txt lists "nvim_create_user_command() accepts `desc` for
+    -- Vimscript commands" under API.
+    ---@return vim.api.keyset.command_info
+    local function info()
       fake.reset()
-      local definition = vim.api.nvim_get_commands({}).SidekickUltra.definition
+      return vim.api.nvim_get_commands({}).SidekickUltra
+    end
+
+    it("keeps the description in exactly one of desc and definition", function()
+      local cmd = info()
+      local filled = vim.tbl_filter(function(text)
+        return text ~= ""
+      end, { cmd.desc or "", cmd.definition })
+      expect.equality(#filled, 1)
+    end)
+
+    it("describes the command with the backend names", function()
+      local cmd = info()
+      local description = cmd.desc or cmd.definition
       for _, name in ipairs(require("sidekick-ultra.backends").names()) do
-        expect.equality(definition:find(name, 1, true) ~= nil, true)
+        expect.equality(description:find(name, 1, true) ~= nil, true)
       end
     end)
   end)
