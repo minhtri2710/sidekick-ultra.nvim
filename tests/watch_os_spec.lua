@@ -15,7 +15,7 @@ local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
 ---Directories the watcher started a handle on -> file name -> how often the watcher's callback ran for it.
 ---@type table<string, table<string, integer>>
 local seen = {}
----The timers created while the spies are in place: the watcher's debounce timers.
+---The timers watch.lua created while the spies are in place: the watcher's debounce timers.
 ---@type uv.uv_timer_t[]
 local timers = {}
 
@@ -45,9 +45,12 @@ local function spy()
     end
     return spied
   end
+  -- Only a timer made in watch.lua: on 0.13 vim.wait is Lua and makes its own timer through the same function.
   vim.uv.new_timer = function()
     local timer = new_timer()
-    table.insert(timers, timer)
+    if debug.getinfo(2, "S").source:match("[/\\]sidekick%-ultra[/\\]watch%.lua$") then
+      table.insert(timers, timer)
+    end
     return timer
   end
 end

@@ -22,7 +22,7 @@ local started = {}
 local refused = {}
 ---How many times a held handle started, and how many closed, since `hold_fs_events`.
 local counts = { starts = 0, closes = 0 }
----The timers the watcher made while `hold_fs_events` is in place: real ones, kept to ask whether any is armed.
+---The timers watch.lua made while `hold_fs_events` is in place: real ones, kept to ask whether any is armed.
 ---@type uv.uv_timer_t[]
 local timers = {}
 local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
@@ -36,9 +36,12 @@ local new_fs_event, new_timer = vim.uv.new_fs_event, vim.uv.new_timer
 ---can only fail a watcher that restarts a handle it closed.
 local function hold_fs_events()
   counts = { starts = 0, closes = 0 }
+  -- Only a timer made in watch.lua: on 0.13 vim.wait is Lua and makes its own timer through the same function.
   vim.uv.new_timer = function()
     local timer = new_timer()
-    table.insert(timers, timer)
+    if debug.getinfo(2, "S").source:match("[/\\]sidekick%-ultra[/\\]watch%.lua$") then
+      table.insert(timers, timer)
+    end
     return timer
   end
   vim.uv.new_fs_event = function()
