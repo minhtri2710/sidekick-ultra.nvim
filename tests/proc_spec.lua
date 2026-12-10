@@ -205,28 +205,35 @@ describe("proc", function()
       )
     end)
 
-    -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc. The program is a link to
-    -- this nvim, which does not care what it is called (sleep can be a multicall binary that does). Unix only: Windows
-    -- has no 15-byte name, and a symlink there needs a privilege, so the row is not registered there.
-    if not HOST_WINDOWS then
-      it("is the whole name of a running program whose name is longer than 15 bytes", function()
-        local dir = vim.fn.tempname()
-        vim.fn.mkdir(dir, "p")
-        local program = dir .. "/averyverylongtoolname"
+    -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc. The program is this nvim
+    -- under another name, which nvim does not care about (sleep can be a multicall binary that does). On Unix it is a
+    -- symlink. On Windows a symlink needs a privilege, so it is a copy of nvim.exe with the DLLs beside it that it loads,
+    -- and nvim_get_proc names it by its file, extension included.
+    it("is the whole name of a running program whose name is longer than 15 bytes", function()
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir, "p")
+      local program = dir .. "/averyverylongtoolname" .. (HOST_WINDOWS and ".exe" or "")
+      if HOST_WINDOWS then
+        local bin = vim.fs.dirname(vim.v.progpath)
+        for _, dll in ipairs(vim.fn.globpath(bin, "*.dll", true, true)) do
+          expect.equality(vim.uv.fs_copyfile(dll, dir .. "/" .. vim.fs.basename(dll)), true)
+        end
+        expect.equality(vim.uv.fs_copyfile(vim.v.progpath, program), true)
+      else
         expect.equality(vim.uv.fs_symlink(vim.v.progpath, program), true)
-        local args = { "--headless", "--clean", "-n", "-i", "NONE", "--cmd", "sleep 30" }
-        local handle, pid = vim.uv.spawn(program, { args = args }, function() end)
-        MiniTest.finally(function()
-          if handle then
-            handle:kill("sigkill")
-            handle:close()
-          end
-          vim.fn.delete(dir, "rf")
-        end)
-        expect.equality(type(pid), "number")
-        expect.equality(proc.name(pid --[[@as integer]]), "averyverylongtoolname")
+      end
+      local args = { "--headless", "--clean", "-n", "-i", "NONE", "--cmd", "sleep 30" }
+      local handle, pid = vim.uv.spawn(program, { args = args }, function() end)
+      MiniTest.finally(function()
+        if handle then
+          handle:kill("sigkill")
+          handle:close()
+        end
+        vim.fn.delete(dir, "rf")
       end)
-    end
+      expect.equality(type(pid), "number")
+      expect.equality(proc.name(pid --[[@as integer]]), vim.fs.basename(program))
+    end)
   end)
 
   describe("matches", function()
