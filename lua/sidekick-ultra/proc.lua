@@ -81,10 +81,6 @@ function M.name(pid)
   end
   local ok, info = pcall(vim.api.nvim_get_proc, pid)
   if ok and type(info) == "table" and type(info.name) == "string" then
-    -- MUTANT (temporary commit): strip a trailing .exe when SKU_MUTANT_STRIP_EXE is set.
-    if vim.env.SKU_MUTANT_STRIP_EXE then
-      return (info.name:gsub("%.exe$", ""))
-    end
     return info.name
   end
 end

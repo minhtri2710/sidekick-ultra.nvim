@@ -179,4 +179,3 @@ jobs:
         run: scripts/test.ps1
         env:
           NVIM: ${{ env.NVIM_FLOOR }}
-          SKU_MUTANT_STRIP_EXE: "1"
