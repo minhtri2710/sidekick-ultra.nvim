@@ -830,6 +830,31 @@ describe("herdr backend", function()
       end
     end)
 
+    -- herdr leaves argv out too when it cannot read the command line (src/platform/linux.rs:381-383: on WSL, or a
+    -- process whose cmdline is gone), and serializes neither key (src/api/schema/panes.rs:511-513). A JSON null decodes
+    -- to nil the same way (exec.decode). Then only the name is left to match.
+    it("matches by name alone when herdr gives neither argv0 nor argv, absent or null", function()
+      for _, row in ipairs({
+        { "bash", nil, false },
+        { "claude", nil, true },
+        { "bash", vim.NIL, false },
+        { "claude", vim.NIL, true },
+      }) do
+        install(routes({
+          ["pane process-info"] = patched("process_info_claude", function(data)
+            local info = data.result.process_info
+            local entry = info.foreground_processes[2]
+            entry.pid, info.foreground_process_group_id = SELF_PID, SELF_PID
+            entry.name, entry.argv0, entry.argv = row[1], row[2], row[2]
+          end),
+        }))
+        local label = row[1] .. (row[2] == nil and " absent" or " null")
+        local ok, err = send(pane_session(), "x")
+        expect.equality({ label, ok ~= nil, err and err.id }, { label, row[3], not row[3] and "backend_error" or nil })
+        expect.equality(#rec.calls, row[3] and 3 or 2)
+      end
+    end)
+
     it("names the pid and the program that is in front", function()
       install(routes({
         ["pane process-info"] = patched("process_info_claude", function(data)
