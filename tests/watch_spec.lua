@@ -382,6 +382,17 @@ describe("watch", function()
     expect.equality(first_line(file_a), "one")
   end)
 
+  it("counts only the watcher's timers: armed by an edit, never by the wait that polls it", function()
+    open(file_a)
+    registry.attach(fake.session("herdr", "claude"))
+    settle()
+    expect.equality(vim.wait(20, armed, 1), false)
+    expect.equality(edit(file_a, "counted"), 1)
+    expect.equality(armed(), true)
+    settle()
+    expect.equality(first_line(file_a), "counted")
+  end)
+
   it("keeps the same two timers across attach and detach cycles", function()
     open(file_a)
     for i = 1, 3 do
