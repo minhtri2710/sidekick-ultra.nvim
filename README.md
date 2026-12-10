@@ -89,7 +89,7 @@ What they do not have is an agent status. herdr and rex tell the plugin when an 
 - Start splits to the right of Neovim's pane without focus, in Neovim's directory, with the tool's `env` as `-e K=V`.
 - tmux 3.7 or newer is required: `send` pastes with `paste-buffer -S` (new in 3.7), which keeps control characters as the bytes they are. `:checkhealth` warns below 3.7.
 - `send` pastes the text through a temporary tmux buffer with no Enter, and line feeds stay line feeds. `submit` sends Enter. Both first leave copy mode (or any other pane mode) if the pane is in one, since a pane in a mode takes keys and pastes for the mode instead of the program.
-- `focus` selects the pane's window and the pane. When Neovim runs inside tmux and the pane is in another session, it also switches the client to it.
+- `focus` selects the pane's window and the pane. When Neovim runs inside tmux, a pane that Neovim's own session holds (a linked window's included) is selected in that session and the client stays; a pane outside it also switches the client to it. Inside tmux this costs one `list-panes -s` call.
 
 **zellij** (checked against zellij 0.45.1)
 
