@@ -803,6 +803,33 @@ describe("herdr backend", function()
       end
     end)
 
+    -- herdr 0.9.5 on Linux leaves argv0 out and names a process by its comm (src/platform/linux.rs:388 and :644), so an
+    -- `exec -a claude bash` front is name "bash" with argv0 only as argv's first word; seen live (herdr.sh in ubuntu:26.04,
+    -- "argv0 nil name bash"). herdr's own detection reads that word (src/detect/mod.rs:668).
+    it("reads argv0 from argv's first word when herdr leaves argv0 out, as on Linux", function()
+      for _, row in ipairs({
+        { { "claude", "--resume" }, true },
+        { { "/usr/local/bin/claude" }, true },
+        { { "bash", "/tmp/claude" }, false },
+        { {}, false },
+      }) do
+        install(routes({
+          ["pane process-info"] = patched("process_info_claude", function(data)
+            local info = data.result.process_info
+            local entry = info.foreground_processes[2]
+            entry.pid, info.foreground_process_group_id = SELF_PID, SELF_PID
+            entry.argv0, entry.name, entry.argv = nil, "bash", row[1]
+          end),
+        }))
+        local ok, err = send(pane_session(), "x")
+        expect.equality(
+          { row[1], ok ~= nil, err and err.id },
+          { row[1], row[2], not row[2] and "backend_error" or nil }
+        )
+        expect.equality(#rec.calls, row[2] and 3 or 2)
+      end
+    end)
+
     it("names the pid and the program that is in front", function()
       install(routes({
         ["pane process-info"] = patched("process_info_claude", function(data)
