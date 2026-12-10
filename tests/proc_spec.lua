@@ -223,16 +223,32 @@ describe("proc", function()
         expect.equality(vim.uv.fs_symlink(vim.v.progpath, program), true)
       end
       local args = { "--headless", "--clean", "-n", "-i", "NONE", "--cmd", "sleep 30" }
-      local handle, pid = vim.uv.spawn(program, { args = args }, function() end)
-      MiniTest.finally(function()
-        if handle then
+      local exited = false
+      local handle, pid = vim.uv.spawn(program, { args = args }, function()
+        exited = true
+      end)
+      -- Stop the program and wait for its exit before deleting: Windows keeps a running exe and its DLLs locked, so a
+      -- delete right after kill fails there (seen on windows-latest, run 48443988722).
+      local function stop()
+        if handle and not handle:is_closing() then
           handle:kill("sigkill")
+          vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
+            return exited
+          end, 10)
           handle:close()
         end
+      end
+      MiniTest.finally(function()
+        stop()
         vim.fn.delete(dir, "rf")
       end)
       expect.equality(type(pid), "number")
       expect.equality(proc.name(pid --[[@as integer]]), vim.fs.basename(program))
+      -- The row leaves no files behind on any OS: the program has exited, then its directory goes.
+      stop()
+      expect.equality(exited, true)
+      expect.equality(vim.fn.delete(dir, "rf"), 0)
+      expect.equality(vim.uv.fs_stat(dir), nil)
     end)
   end)
 
