@@ -229,7 +229,19 @@ describe("proc", function()
           handle:kill("sigkill")
           handle:close()
         end
-        vim.fn.delete(dir, "rf")
+        -- PROBE (temporary commit): what the delete leaves behind, right after it and 2 s later.
+        local rc = vim.fn.delete(dir, "rf")
+        local function left()
+          return vim.uv.fs_stat(dir) ~= nil and #vim.fn.globpath(dir, "*", true, true) or -1
+        end
+        local now = left()
+        vim.wait(2000, function()
+          return false
+        end)
+        vim.uv.fs_write(
+          2,
+          ("SKU-PROBE tempdir: delete rc=%d, files left now=%s, after 2 s=%s (-1: dir gone)\n"):format(rc, now, left())
+        )
       end)
       expect.equality(type(pid), "number")
       expect.equality(proc.name(pid --[[@as integer]]), vim.fs.basename(program))
