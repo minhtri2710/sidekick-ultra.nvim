@@ -268,14 +268,26 @@ describe("proc", function()
       local p = long_name({ "--embed", "--headless", "--clean", "-n", "-i", "NONE" })
       expect.equality(proc.name(p.pid --[[@as integer]]), p.name)
       -- A msgpack-rpc request on its stdin: [type 0, msgid 1, method, args]; the reply is [type 1, msgid 1, error, result].
-      p.stdin:write(vim.mpack.encode({ 0, 1, "nvim_eval", { "40 + 2" } }))
-      local reply
+      -- The request has the program send a notification [type 2, method, args] before its reply, as Neovim may on its
+      -- own: the reply is not the only message on its stdout.
+      p.stdin:write(vim.mpack.encode({ 0, 1, "nvim_exec_lua", { "vim.rpcnotify(0, 'early') return 40 + 2", {} } }))
+      -- Its stdout is a stream of messages, read one at a time: an Unpacker returns the next whole message and the
+      -- position after it, or nil while the rest has not arrived.
+      local messages
       vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
-        local ok, decoded = pcall(vim.mpack.decode, p.replies)
-        reply = ok and decoded or nil
-        return reply ~= nil or p.exited
+        messages = {}
+        local unpack, pos = vim.mpack.Unpacker(), 1
+        while pos <= #p.replies do
+          local message, next_pos = unpack(p.replies, pos)
+          if message == nil then
+            break
+          end
+          table.insert(messages, message)
+          pos = next_pos
+        end
+        return #messages == 2 or p.exited
       end, 10)
-      expect.equality(reply, { 1, 1, vim.NIL, 42 })
+      expect.equality(messages, { { 2, "early", {} }, { 1, 1, vim.NIL, 42 } })
       expect.equality(p.exited, false)
       -- Closing its stdin, as the OS does when this suite dies, ends the program with no signal. The bound only turns a
       -- program that stays into a failure.
