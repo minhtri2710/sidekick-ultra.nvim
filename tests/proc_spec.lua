@@ -233,9 +233,13 @@ describe("proc", function()
       end)
       -- Stop the program and wait for its exit before deleting: Windows keeps a running exe and its DLLs locked, so a
       -- delete right after kill fails there (seen on windows-latest, run 48443988722).
+      -- Every signal it sends must reach the program: a signal to a pid that was already reaped can hit whatever
+      -- process has that pid now. Failed kills are kept for the row's end, not raised here, as stop() runs in finally.
+      local kill_errors = {}
       local function stop()
         if handle and not handle:is_closing() then
-          handle:kill("sigkill")
+          local _, err = handle:kill("sigkill")
+          table.insert(kill_errors, err)
           vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
             return exited
           end, 10)
@@ -263,6 +267,7 @@ describe("proc", function()
       -- The row leaves no files behind on any OS: the program has exited, then its directory goes.
       stop()
       expect.equality(exited, true)
+      expect.equality(kill_errors, {})
       expect.equality(vim.fn.delete(dir, "rf"), 0)
       expect.equality(vim.uv.fs_stat(dir), nil)
     end)
