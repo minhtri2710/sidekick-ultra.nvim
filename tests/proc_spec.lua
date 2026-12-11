@@ -209,6 +209,8 @@ describe("proc", function()
     -- under another name, which nvim does not care about (sleep can be a multicall binary that does). On Unix it is a
     -- symlink. On Windows a symlink needs a privilege, so it is a copy of nvim.exe with the DLLs beside it that it loads,
     -- and nvim_get_proc names it by its file, extension included.
+    -- The program reads its stdin from this suite and ends when that closes: when the suite dies before its finally
+    -- runs (the 300 s alarm of scripts/test, a killed lane), the OS closes the pipe and the program goes too.
     it("is the whole name of a running program whose name is longer than 15 bytes", function()
       local dir = vim.fn.tempname()
       vim.fn.mkdir(dir, "p")
@@ -224,7 +226,8 @@ describe("proc", function()
       end
       local args = { "--headless", "--clean", "-n", "-i", "NONE", "--cmd", "sleep 30" }
       local exited = false
-      local handle, pid = vim.uv.spawn(program, { args = args }, function()
+      local stdin = assert(vim.uv.new_pipe())
+      local handle, pid = vim.uv.spawn(program, { args = args, stdio = { stdin, nil, nil } }, function()
         exited = true
       end)
       -- Stop the program and wait for its exit before deleting: Windows keeps a running exe and its DLLs locked, so a
@@ -239,11 +242,23 @@ describe("proc", function()
         end
       end
       MiniTest.finally(function()
+        if not stdin:is_closing() then
+          stdin:close()
+        end
         stop()
         vim.fn.delete(dir, "rf")
       end)
       expect.equality(type(pid), "number")
       expect.equality(proc.name(pid --[[@as integer]]), vim.fs.basename(program))
+      -- Closing its stdin, as the OS does when this suite dies, ends the program with no signal. The bound only turns a
+      -- program that stays into a failure.
+      stdin:close()
+      expect.equality(
+        vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
+          return exited
+        end, 10),
+        true
+      )
       -- The row leaves no files behind on any OS: the program has exited, then its directory goes.
       stop()
       expect.equality(exited, true)
