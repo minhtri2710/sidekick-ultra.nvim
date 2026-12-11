@@ -208,11 +208,9 @@ describe("proc", function()
     -- A real process, on the host's own path: on Linux that is /proc, elsewhere nvim_get_proc. The program is this nvim
     -- under another name, which nvim does not care about (sleep can be a multicall binary that does). On Unix it is a
     -- symlink. On Windows a symlink needs a privilege, so it is a copy of nvim.exe with the DLLs beside it that it loads,
-    -- and nvim_get_proc names it by its file, extension included.
-    -- The program reads its stdin from this suite and ends when that closes: when the suite dies before its finally
-    -- runs (the 300 s alarm of scripts/test, a killed lane), the OS closes the pipe and the program goes too. Its reply
-    -- to a request on that pipe shows it serves the pipe: without one, it reads end of file and ends on its own.
-    it("is the whole name of a running program whose name is longer than 15 bytes", function()
+    -- and nvim_get_proc names it by its file, extension included. It reads its stdin and writes its stdout through
+    -- pipes from this suite. stop() kills it and waits for its exit, then the finally deletes its directory.
+    local function long_name(args)
       local dir = vim.fn.tempname()
       vim.fn.mkdir(dir, "p")
       local program = dir .. "/averyverylongtoolname" .. (HOST_WINDOWS and ".exe" or "")
@@ -225,71 +223,88 @@ describe("proc", function()
       else
         expect.equality(vim.uv.fs_symlink(vim.v.progpath, program), true)
       end
-      -- --embed: Neovim serves RPC on stdin and exits when it closes.
-      local args = { "--embed", "--headless", "--clean", "-n", "-i", "NONE" }
-      local exited = false
-      local stdin = assert(vim.uv.new_pipe())
-      local stdout = assert(vim.uv.new_pipe())
-      local handle, pid = vim.uv.spawn(program, { args = args, stdio = { stdin, stdout, nil } }, function()
-        exited = true
+      local p = { dir = dir, name = vim.fs.basename(program), exited = false, kill_errors = {}, replies = "" }
+      p.stdin = assert(vim.uv.new_pipe())
+      p.stdout = assert(vim.uv.new_pipe())
+      p.handle, p.pid = vim.uv.spawn(program, { args = args, stdio = { p.stdin, p.stdout, nil } }, function(_, signal)
+        p.exited, p.signal = true, signal
       end)
-      local replies = ""
-      stdout:read_start(function(_, data)
-        replies = replies .. (data or "")
+      p.stdout:read_start(function(_, data)
+        p.replies = p.replies .. (data or "")
       end)
-      -- Stop the program and wait for its exit before deleting: Windows keeps a running exe and its DLLs locked, so a
-      -- delete right after kill fails there (seen on windows-latest, run 48443988722).
+      -- Wait for the exit before deleting: Windows keeps a running exe and its DLLs locked, so a delete right after kill
+      -- fails there (seen on windows-latest, run 48443988722).
       -- Every signal it sends must reach the program: a signal to a pid that was already reaped can hit whatever
       -- process has that pid now. Failed kills are kept for the row's end, not raised here, as stop() runs in finally.
-      local kill_errors = {}
-      local function stop()
-        if handle and not handle:is_closing() then
-          if not exited then
-            local _, err = handle:kill("sigkill")
-            table.insert(kill_errors, err)
+      function p.stop()
+        if p.handle and not p.handle:is_closing() then
+          if not p.exited then
+            local _, err = p.handle:kill("sigkill")
+            table.insert(p.kill_errors, err)
             vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
-              return exited
+              return p.exited
             end, 10)
           end
-          handle:close()
+          p.handle:close()
         end
       end
       MiniTest.finally(function()
-        for _, pipe in ipairs({ stdin, stdout }) do
+        for _, pipe in ipairs({ p.stdin, p.stdout }) do
           if not pipe:is_closing() then
             pipe:close()
           end
         end
-        stop()
+        p.stop()
         vim.fn.delete(dir, "rf")
       end)
-      expect.equality(type(pid), "number")
-      expect.equality(proc.name(pid --[[@as integer]]), vim.fs.basename(program))
+      expect.equality(type(p.pid), "number")
+      return p
+    end
+
+    -- The program serves RPC on its stdin (--embed) and ends when that closes: when the suite dies before its finally
+    -- runs (the 300 s alarm of scripts/test, a killed lane), the OS closes the pipe and the program goes too. Its reply
+    -- to a request on that pipe shows it serves the pipe: without one, it reads end of file and ends on its own.
+    it("is the whole name of a running program whose name is longer than 15 bytes", function()
+      local p = long_name({ "--embed", "--headless", "--clean", "-n", "-i", "NONE" })
+      expect.equality(proc.name(p.pid --[[@as integer]]), p.name)
       -- A msgpack-rpc request on its stdin: [type 0, msgid 1, method, args]; the reply is [type 1, msgid 1, error, result].
-      stdin:write(vim.mpack.encode({ 0, 1, "nvim_eval", { "40 + 2" } }))
+      p.stdin:write(vim.mpack.encode({ 0, 1, "nvim_eval", { "40 + 2" } }))
       local reply
       vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
-        local ok, decoded = pcall(vim.mpack.decode, replies)
+        local ok, decoded = pcall(vim.mpack.decode, p.replies)
         reply = ok and decoded or nil
-        return reply ~= nil or exited
+        return reply ~= nil or p.exited
       end, 10)
       expect.equality(reply, { 1, 1, vim.NIL, 42 })
-      expect.equality(exited, false)
+      expect.equality(p.exited, false)
       -- Closing its stdin, as the OS does when this suite dies, ends the program with no signal. The bound only turns a
       -- program that stays into a failure.
-      stdin:close()
+      p.stdin:close()
       expect.equality(
         vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
-          return exited
+          return p.exited
         end, 10),
         true
       )
       -- The row leaves no files behind on any OS: the program has exited, then its directory goes.
-      stop()
-      expect.equality(exited, true)
-      expect.equality(kill_errors, {})
-      expect.equality(vim.fn.delete(dir, "rf"), 0)
-      expect.equality(vim.uv.fs_stat(dir), nil)
+      p.stop()
+      expect.equality(p.exited, true)
+      expect.equality(p.kill_errors, {})
+      expect.equality(vim.fn.delete(p.dir, "rf"), 0)
+      expect.equality(vim.uv.fs_stat(p.dir), nil)
+    end)
+
+    -- stop() is what ends a program that stays: this one ignores its stdin closing and would quit by itself only after
+    -- 10 s, so a suite that dies in this row leaves it at most that long. SIGKILL is its signal 9 on every OS (libuv
+    -- reports the signal it sent on Windows too), and the 10 s are well past stop()'s bound.
+    it("stops a long-name program that stays after its stdin closes", function()
+      local p = long_name({ "--headless", "--clean", "-n", "-i", "NONE", "-c", "sleep 10", "-c", "qa!" })
+      p.stdin:close()
+      p.stop()
+      expect.equality(p.exited, true)
+      expect.equality(p.signal, 9)
+      expect.equality(p.kill_errors, {})
+      expect.equality(vim.fn.delete(p.dir, "rf"), 0)
     end)
   end)
 
