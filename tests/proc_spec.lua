@@ -224,7 +224,8 @@ describe("proc", function()
       else
         expect.equality(vim.uv.fs_symlink(vim.v.progpath, program), true)
       end
-      local args = { "--headless", "--clean", "-n", "-i", "NONE", "--cmd", "sleep 30" }
+      -- --embed: Neovim serves RPC on stdin and exits when it closes.
+      local args = { "--embed", "--headless", "--clean", "-n", "-i", "NONE" }
       local exited = false
       local stdin = assert(vim.uv.new_pipe())
       local handle, pid = vim.uv.spawn(program, { args = args, stdio = { stdin, nil, nil } }, function()
