@@ -21,6 +21,114 @@ if ((git -C $deps rev-parse HEAD) -ne $MiniTestSha) {
 
 & $nvim --version | Select-Object -First 1
 
+# The suite runs in a job object that kills every process in it when its one handle closes: once the suite's nvim has
+# exited, or this script has, no program a row started (or one that program started) outlives the suite, even when the
+# suite was killed and ran no finally. nvim starts suspended and resumes only once it is in the job, so nothing it
+# starts escapes; the job allows no breakaway. Run returns nvim's exit code, or -1 when it ran past the bound.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class SkuSuite {
+  [StructLayout(LayoutKind.Sequential)]
+  struct StartupInfo {
+    public int cb;
+    public IntPtr lpReserved, lpDesktop, lpTitle;
+    public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+    public short wShowWindow, cbReserved2;
+    public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct ProcessInformation {
+    public IntPtr hProcess, hThread;
+    public int dwProcessId, dwThreadId;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct BasicLimits {
+    public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass, SchedulingClass;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct ExtendedLimits {
+    public BasicLimits Basic;
+    public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+    public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+  }
+
+  const uint KillOnJobClose = 0x2000, ExtendedLimitInformation = 9, CreateSuspended = 0x4, UseStdHandles = 0x100;
+  const uint WaitTimeout = 0x102;
+
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetInformationJobObject(IntPtr job, uint infoClass, ref ExtendedLimits info, uint size);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool CreateProcess(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags,
+    IntPtr env, string cwd, ref StartupInfo si, out ProcessInformation pi);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint ResumeThread(IntPtr thread);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool TerminateProcess(IntPtr process, uint code);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern IntPtr GetStdHandle(int which);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+
+  public static int Run(string commandLine, uint timeoutMs) {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) throw new Win32Exception();
+    try {
+      var limits = new ExtendedLimits();
+      limits.Basic.LimitFlags = KillOnJobClose;
+      if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf(limits)))
+        throw new Win32Exception();
+      var si = new StartupInfo();
+      si.cb = Marshal.SizeOf(si);
+      si.dwFlags = (int)UseStdHandles;
+      si.hStdInput = GetStdHandle(-10);
+      si.hStdOutput = GetStdHandle(-11);
+      si.hStdError = GetStdHandle(-12);
+      ProcessInformation pi;
+      if (!CreateProcess(null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, true, CreateSuspended,
+          IntPtr.Zero, null, ref si, out pi))
+        throw new Win32Exception();
+      try {
+        if (!AssignProcessToJobObject(job, pi.hProcess)) {
+          var err = new Win32Exception();
+          TerminateProcess(pi.hProcess, 1);
+          throw err;
+        }
+        ResumeThread(pi.hThread);
+        if (WaitForSingleObject(pi.hProcess, timeoutMs) == WaitTimeout) return -1;
+        uint code;
+        if (!GetExitCodeProcess(pi.hProcess, out code)) throw new Win32Exception();
+        return (int)code;
+      } finally {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+      }
+    } finally {
+      CloseHandle(job);
+    }
+  }
+}
+'@
+
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "sku-test-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 New-Item -ItemType Directory $tmp | Out-Null
 try {
@@ -34,14 +142,9 @@ try {
   $env:HOME = $tmp
   $env:XDG_CONFIG_HOME = "$tmp\config"; $env:XDG_DATA_HOME = "$tmp\data"
   $env:XDG_STATE_HOME = "$tmp\state"; $env:XDG_CACHE_HOME = "$tmp\cache"
-  $p = Start-Process $nvim -ArgumentList '--headless', '-u', 'NONE', '-i', 'NONE', '-l', "`"$root\tests\minit.lua`"" `
-    -NoNewWindow -PassThru
-  $null = $p.Handle # without it, ExitCode stays empty after the wait
-  if (-not $p.WaitForExit(300000)) {
-    $p.Kill()
-    Write-Error 'the suite did not finish within 300 s'
-  }
-  exit $p.ExitCode
+  $code = [SkuSuite]::Run("`"$nvim`" --headless -u NONE -i NONE -l `"$root\tests\minit.lua`"", 300000)
+  if ($code -eq -1) { Write-Error 'the suite did not finish within 300 s' }
+  exit $code
 } finally {
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
