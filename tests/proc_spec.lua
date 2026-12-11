@@ -268,7 +268,9 @@ describe("proc", function()
       local p = long_name({ "--embed", "--headless", "--clean", "-n", "-i", "NONE" })
       expect.equality(proc.name(p.pid --[[@as integer]]), p.name)
       -- A msgpack-rpc request on its stdin: [type 0, msgid 1, method, args]; the reply is [type 1, msgid 1, error, result].
-      p.stdin:write(vim.mpack.encode({ 0, 1, "nvim_eval", { "40 + 2" } }))
+      -- The request has the program send a notification [type 2, method, args] before its reply, as Neovim may on its
+      -- own: the reply is not the only message on its stdout.
+      p.stdin:write(vim.mpack.encode({ 0, 1, "nvim_exec_lua", { "vim.rpcnotify(0, 'early') return 40 + 2", {} } }))
       local reply
       vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
         local ok, decoded = pcall(vim.mpack.decode, p.replies)
