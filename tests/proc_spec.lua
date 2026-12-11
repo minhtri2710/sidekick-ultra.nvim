@@ -238,11 +238,13 @@ describe("proc", function()
       local kill_errors = {}
       local function stop()
         if handle and not handle:is_closing() then
-          local _, err = handle:kill("sigkill")
-          table.insert(kill_errors, err)
-          vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
-            return exited
-          end, 10)
+          if not exited then
+            local _, err = handle:kill("sigkill")
+            table.insert(kill_errors, err)
+            vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
+              return exited
+            end, 10)
+          end
           handle:close()
         end
       end
