@@ -210,7 +210,8 @@ describe("proc", function()
     -- symlink. On Windows a symlink needs a privilege, so it is a copy of nvim.exe with the DLLs beside it that it loads,
     -- and nvim_get_proc names it by its file, extension included.
     -- The program reads its stdin from this suite and ends when that closes: when the suite dies before its finally
-    -- runs (the 300 s alarm of scripts/test, a killed lane), the OS closes the pipe and the program goes too.
+    -- runs (the 300 s alarm of scripts/test, a killed lane), the OS closes the pipe and the program goes too. Its reply
+    -- to a request on that pipe shows it serves the pipe: without one, it reads end of file and ends on its own.
     it("is the whole name of a running program whose name is longer than 15 bytes", function()
       local dir = vim.fn.tempname()
       vim.fn.mkdir(dir, "p")
@@ -228,8 +229,13 @@ describe("proc", function()
       local args = { "--embed", "--headless", "--clean", "-n", "-i", "NONE" }
       local exited = false
       local stdin = assert(vim.uv.new_pipe())
-      local handle, pid = vim.uv.spawn(program, { args = args, stdio = { stdin, nil, nil } }, function()
+      local stdout = assert(vim.uv.new_pipe())
+      local handle, pid = vim.uv.spawn(program, { args = args, stdio = { stdin, stdout, nil } }, function()
         exited = true
+      end)
+      local replies = ""
+      stdout:read_start(function(_, data)
+        replies = replies .. (data or "")
       end)
       -- Stop the program and wait for its exit before deleting: Windows keeps a running exe and its DLLs locked, so a
       -- delete right after kill fails there (seen on windows-latest, run 48443988722).
@@ -249,14 +255,26 @@ describe("proc", function()
         end
       end
       MiniTest.finally(function()
-        if not stdin:is_closing() then
-          stdin:close()
+        for _, pipe in ipairs({ stdin, stdout }) do
+          if not pipe:is_closing() then
+            pipe:close()
+          end
         end
         stop()
         vim.fn.delete(dir, "rf")
       end)
       expect.equality(type(pid), "number")
       expect.equality(proc.name(pid --[[@as integer]]), vim.fs.basename(program))
+      -- A msgpack-rpc request on its stdin: [type 0, msgid 1, method, args]; the reply is [type 1, msgid 1, error, result].
+      stdin:write(vim.mpack.encode({ 0, 1, "nvim_eval", { "40 + 2" } }))
+      local reply
+      vim.wait(exec.DEFAULT_TIMEOUT_MS, function()
+        local ok, decoded = pcall(vim.mpack.decode, replies)
+        reply = ok and decoded or nil
+        return reply ~= nil or exited
+      end, 10)
+      expect.equality(reply, { 1, 1, vim.NIL, 42 })
+      expect.equality(exited, false)
       -- Closing its stdin, as the OS does when this suite dies, ends the program with no signal. The bound only turns a
       -- program that stays into a failure.
       stdin:close()
