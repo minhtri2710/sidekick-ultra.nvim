@@ -179,3 +179,45 @@ jobs:
         run: scripts/test.ps1
         env:
           NVIM: ${{ env.NVIM_FLOOR }}
+      # Windows twin of harness_spec's "leaves no program of a killed suite running", which the suite cannot run here:
+      # its PATH has no git, which scripts/test.ps1 runs. A stand-in suite starts cmd.exe, which starts ping for 10 s, then
+      # kills itself. libuv's job object ends nvim's own children with it (cmd.exe), but not theirs: the job lets them
+      # break away. Both must be gone within 5 s.
+      - name: Check that a killed suite leaves no program running
+        shell: pwsh
+        env:
+          NVIM: ${{ runner.temp }}\nvim-0.12.6\nvim-win64\bin\nvim.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $run = Join-Path $env:RUNNER_TEMP 'killed-suite'
+          New-Item -ItemType Directory "$run\scripts", "$run\tests", "$run\.tests" | Out-Null
+          Copy-Item scripts\test.ps1 "$run\scripts\"
+          Copy-Item -Recurse .tests\deps "$run\.tests\deps"
+          Set-Content "$run\tests\minit.lua" @'
+          local _, cmd = vim.uv.spawn("cmd.exe", { args = { "/d", "/c", "ping -n 11 127.0.0.1 >nul" } }, function() end)
+          local ping
+          vim.wait(5000, function()
+            ping = vim.api.nvim_get_proc_children(cmd)[1]
+            return ping ~= nil
+          end, 10)
+          vim.fn.writefile({ tostring(cmd), tostring(ping) }, vim.env.SKU_STAYS)
+          vim.uv.kill(vim.uv.os_getpid(), "sigkill")
+          '@
+          $env:SKU_STAYS = "$run\stays"
+          pwsh -NoProfile -File "$run\scripts\test.ps1"
+          $code = $LASTEXITCODE
+          # The stand-in names cmd.exe and the child it found under it before it died ("nil" if none within 5 s).
+          $cmd, $ping = Get-Content "$run\stays"
+          # A SIGKILL on Windows is TerminateProcess with exit code 1.
+          if ($code -ne 1) { throw "the stand-in suite exited $code, expected 1" }
+          if ($ping -notmatch '^\d+$') { throw "the stand-in found no child of cmd.exe $cmd" }
+          $ids = [int]$cmd, [int]$ping
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while ((Get-Process -Id $ids -ErrorAction SilentlyContinue) -and $clock.ElapsedMilliseconds -lt 5000) {
+            Start-Sleep -Milliseconds 10
+          }
+          $left = @(Get-Process -Id $ids -ErrorAction SilentlyContinue).Id
+          if ($left) { throw "programs $left of the killed suite still run after $($clock.ElapsedMilliseconds) ms" }
+          Write-Host "killed suite: cmd.exe $cmd and ping $ping were gone after $($clock.ElapsedMilliseconds) ms"
+          # The runner fails the step on the last native exit code, which is the stand-in's 1.
+          exit 0

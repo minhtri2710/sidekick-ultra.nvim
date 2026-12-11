@@ -28,8 +28,15 @@ fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sku-test-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-# perl's alarm survives exec, so it bounds nvim at 300 s (macOS has no timeout(1)).
-# shellcheck disable=SC2016 # the perl code's $ARGV and $! are perl's, not the shell's
+# perl starts a guard that leads a process group of its own, then runs the suite in that group. The guard SIGKILLs the
+# group at the end of a pipe only perl writes to. perl closes the pipe once the suite's nvim has exited, and the pipe
+# also ends however perl dies, even with no chance to clean up (a SIGKILL of the group that started this script, as a
+# lane or tool stop sends). The guard signals only a group it leads, so never the caller's. So a
+# program a row started does not outlive the suite, even when the suite was killed and ran no finally, and none writes
+# into $tmp while the trap deletes it. A program that leaves the group (setsid, a detached spawn) is not covered. The
+# alarm survives exec, so it bounds nvim at 300 s (macOS has no timeout(1)).
+# The exit status is the suite's, 128 + the signal when one ended it.
+# shellcheck disable=SC2016 # the perl code's $ARGV, $! and $? are perl's, not the shell's
 PATH="$root/tests/bin:/usr/bin:/bin" \
   HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" \
   XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" \
@@ -37,5 +44,25 @@ PATH="$root/tests/bin:/usr/bin:/bin" \
   -u HERDR_SOCKET_PATH -u HERDR_CLIENT_SOCKET_PATH -u HERDR_BIN_PATH -u HERDR_CONFIG_PATH \
   -u REX_SERVER -u REX_BLOCK -u REX_BIN_DIR -u REX_CLIENT -u TERM_PROGRAM \
   -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ZELLIJ -u ZELLIJ_PANE_ID -u ZELLIJ_SESSION_NAME -u ZELLIJ_SOCKET_DIR \
-  /usr/bin/perl -e 'alarm 300; exec @ARGV or die "exec $ARGV[0]: $!\n"' -- \
+  /usr/bin/perl -e '
+    pipe(my $alive, my $hold) or die "pipe: $!\n";
+    my $guard = fork() // die "fork: $!\n";
+    if ($guard == 0) {
+      close $hold;
+      setpgrp(0, 0);
+      1 while sysread($alive, my $byte, 1);
+      kill "KILL", 0 if getpgrp() == $$;
+      exit 0;
+    }
+    close $alive;
+    setpgrp($guard, $guard);
+    my $pid = fork() // die "fork: $!\n";
+    if ($pid == 0) { setpgrp(0, $guard) or die "setpgrp: $!\n"; alarm 300; exec @ARGV or die "exec $ARGV[0]: $!\n" }
+    setpgrp($pid, $guard);
+    1 until waitpid($pid, 0) == $pid;
+    my $status = $?;
+    close $hold;
+    1 until waitpid($guard, 0) == $guard;
+    exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
+  ' -- \
   "$nvim_bin" --headless -u NONE -i NONE -l "$root/tests/minit.lua"
