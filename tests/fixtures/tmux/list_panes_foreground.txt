@@ -1,4 +1,4 @@
-%1	58100	main	0	/dev/ttys001	/private/tmp/sku-live-tmux/work
-%2	58200	main	0	/dev/ttys002	/private/tmp/sku-live-tmux/work
-%3	58300	main	0	/dev/pts/3	/private/tmp/sku-live-tmux/work
-%4	58400	main	0	/dev/ttys004	/private/tmp/sku-live-tmux/work
+%1	58100	0	/dev/ttys001	/private/tmp/sku-live-tmux/work
+%2	58200	0	/dev/ttys002	/private/tmp/sku-live-tmux/work
+%3	58300	0	/dev/pts/3	/private/tmp/sku-live-tmux/work
+%4	58400	0	/dev/ttys004	/private/tmp/sku-live-tmux/work

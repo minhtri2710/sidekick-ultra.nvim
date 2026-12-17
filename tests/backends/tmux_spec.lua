@@ -14,7 +14,7 @@ local SECRET = helper.SECRET
 local fixture = helper.fixtures("tmux", ".txt")
 
 -- The working directory is the last field, and falls back to the start path when tmux has no current path.
-local LIST_FORMAT = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{pane_dead}\t#{pane_tty}\t"
+local LIST_FORMAT = "#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_tty}\t"
   .. "#{?pane_current_path,#{pane_current_path},#{pane_start_path}}"
 local WORK = "/private/tmp/sku-live-tmux/work"
 
@@ -278,7 +278,10 @@ describe("tmux backend", function()
       vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
       use_procs({ [58500] = { name = "claude" } })
       rec = record({
-        ["list-panes"] = fixture("list_panes_empty"),
+        -- list-panes -a for list; list-panes -s for focus: nvim's own session, which does not hold %1.
+        ["list-panes"] = function(_, argv)
+          return argv[4] == "-s" and "$0\t%0\n" or fixture("list_panes_empty")
+        end,
         ["split-window"] = fixture("split_window"),
         ["display-message"] = pane_answers("/dev/ttys001\n", "0\n"),
         ps = ps_answers(nil, "7 ttys001\n"),
@@ -287,7 +290,7 @@ describe("tmux backend", function()
         ["paste-buffer"] = "",
         ["select-window"] = "",
       })
-      local s = { pane = "%1", pid = 7, tmux_session = "other" }
+      local s = { pane = "%1", pid = 7 }
       expect.equality(type(tmux.list(tools.all())), "table")
       expect.equality(tmux.start(tools.get("claude"), { cwd = "/w", env = {} }) ~= nil, true)
       expect.equality(tmux.send(s, "x") ~= nil, true)
@@ -383,7 +386,6 @@ describe("tmux backend", function()
           pid = 58101,
           proc_name = "claude",
           pane = "%1",
-          tmux_session = "main",
         },
         {
           id = "tmux:%2",
@@ -393,7 +395,6 @@ describe("tmux backend", function()
           pid = 58200,
           proc_name = "codex",
           pane = "%2",
-          tmux_session = "other",
         },
       })
       expect.equality(rec.argvs(), {
@@ -481,16 +482,16 @@ describe("tmux backend", function()
       expect.equality(list[1].cwd, "/private/tmp/sku-live-tmux/a\tb")
     end)
 
-    it("lists a pane of a linked window once, under its first session, and walks its tree once", function()
+    it("lists a pane of a linked window once and walks its tree once", function()
       rec = record({ ["list-panes"] = fixture("list_panes_linked"), ps = TERMS })
       local visits = use_procs(TREE)
       local list, err = tmux.list(tools.all())
       expect.equality(err, nil)
       expect.equality(
         vim.tbl_map(function(s)
-          return { s.id, s.tmux_session }
+          return s.id
         end, list),
-        { { "tmux:%1", "main" }, { "tmux:%2", "other" } }
+        { "tmux:%1", "tmux:%2" }
       )
       expect.equality(visits[58100], 1)
     end)
@@ -553,7 +554,7 @@ describe("tmux backend", function()
 
     it("fails when a matched pane has no working directory", function()
       -- The row is built here: a fixture line that ends in a tab cannot be written with the editing tools.
-      rec = record({ ["list-panes"] = "%1\t58100\tmain\t0\t/dev/ttys001\t\n", ps = FG })
+      rec = record({ ["list-panes"] = "%1\t58100\t0\t/dev/ttys001\t\n", ps = FG })
       use_procs({ [58100] = { name = "claude" } })
       local list, err = tmux.list(tools.all())
       expect.equality({ list, err.id }, { nil, "backend_error" })
@@ -761,7 +762,6 @@ describe("tmux backend", function()
           pid = 58100,
           proc_name = "node",
           pane = "%1",
-          tmux_session = "main",
         },
       })
     end)
@@ -1409,43 +1409,55 @@ describe("tmux backend", function()
   describe("focus", function()
     local SELECT = { "tmux", "-u", "select-window", "-t", "%2", ";", "select-pane", "-t", "%2" }
 
-    it("selects the window and the pane in one invocation, with ; as its own argument", function()
+    -- The panes of nvim's own session, %0 in $0, in the shape `list-panes -s` printed live.
+    local OWN_CALL = { "tmux", "-u", "list-panes", "-s", "-t", "%0", "-F", "#{session_id}\t#{pane_id}" }
+
+    it("outside tmux, selects the window and the pane in one invocation, with ; as its own argument", function()
       vim.env.TMUX, vim.env.TMUX_PANE = nil, nil
-      rec = record({ ["select-window"] = "" })
-      expect.equality(tmux.focus({ pane = "%2", tmux_session = "other" }) ~= nil, true)
-      expect.equality(rec.argvs(), { SELECT })
-    end)
-
-    it("adds switch-client when nvim is inside tmux and the pane is in another session", function()
-      vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
-      rec = record({ ["display-message"] = fixture("display_session"), ["select-window"] = "" })
-      expect.equality(tmux.focus({ pane = "%2", tmux_session = "other" }) ~= nil, true)
-      expect.equality(rec.argvs(), {
-        { "tmux", "-u", "display-message", "-p", "-t", "%0", "#{session_name}" },
-        vim.list_extend(vim.deepcopy(SELECT), { ";", "switch-client", "-t", "%2" }),
-      })
-    end)
-
-    it("leaves switch-client out when the pane is in nvim's own session", function()
-      vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
-      rec = record({ ["display-message"] = fixture("display_session"), ["select-window"] = "" })
-      expect.equality(tmux.focus({ pane = "%2", tmux_session = "main" }) ~= nil, true)
-      expect.equality(rec.argvs()[2], SELECT)
-    end)
-
-    it("skips the session lookup for a pane tmux started in nvim's own session", function()
-      vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
       rec = record({ ["select-window"] = "" })
       expect.equality(tmux.focus({ pane = "%2" }) ~= nil, true)
       expect.equality(rec.argvs(), { SELECT })
     end)
 
+    -- Seen live: a window linked into nvim's session and into a more recently active one is selected by a bare pane id
+    -- in the other session, and list-panes -a may name either first; the client must stay on nvim's session.
+    it("selects a pane that nvim's own session holds there, linked windows included, and leaves the client", function()
+      vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
+      rec = record({ ["list-panes"] = "$0\t%0\n$0\t%2\n", ["select-window"] = "" })
+      expect.equality(tmux.focus({ pane = "%2" }) ~= nil, true)
+      expect.equality(rec.argvs(), {
+        OWN_CALL,
+        { "tmux", "-u", "select-window", "-t", "$0:.%2", ";", "select-pane", "-t", "%2" },
+      })
+    end)
+
+    it("switches the client to a pane that nvim's own session does not hold", function()
+      vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
+      rec = record({ ["list-panes"] = "$0\t%0\n$0\t%1\n", ["select-window"] = "" })
+      expect.equality(tmux.focus({ pane = "%2" }) ~= nil, true)
+      expect.equality(rec.argvs(), {
+        OWN_CALL,
+        vim.list_extend(vim.deepcopy(SELECT), { ";", "switch-client", "-t", "%2" }),
+      })
+    end)
+
     it("returns the error of the session lookup and selects nothing", function()
       vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
-      rec = record({ ["display-message"] = bad("can't find pane: %0\n") })
-      local res, err = tmux.focus({ pane = "%2", tmux_session = "other" })
+      rec = record({ ["list-panes"] = bad("can't find pane: %0\n") })
+      local res, err = tmux.focus({ pane = "%2" })
       expect.equality({ res, err.id }, { nil, "backend_error" })
       expect.equality(#rec.calls, 1)
+    end)
+
+    it("fails closed on a session lookup of the wrong shape and selects nothing", function()
+      vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/t.sock,100,0", "%0"
+      for _, out in ipairs({ "", "$0 %0\n", "main\t%0\n", "$0\t%0\n$1\t%2\n", "$0\t%0\t%2\n" }) do
+        rec = record({ ["list-panes"] = out })
+        local res, err = tmux.focus({ pane = "%2" })
+        expect.equality({ res, err.id, #rec.calls }, { nil, "backend_error", 1 })
+        rec.restore()
+      end
+      rec = nil
     end)
 
     it("returns the error of a missing pane", function()
