@@ -69,7 +69,7 @@ Tool fields: `cmd` (non-empty list), `env` (replaces the built-in's whole: openc
 
 A tool is a program installed on your machine: `cmd[1]` is an executable on `PATH` (or a path to one), and the tool is that program or a program it `exec`s. Package runners such as `npx` and `bunx`, and wrapper scripts that start the tool without `exec`, are not supported: over tmux the runner or the wrapper, not the tool, leads the pane's foreground process group, so the tool is not found (seen live on macOS and Linux). Install the CLI and set `cmd` to its binary, or end a wrapper with `exec`.
 
-Built-in tools: `aider`, `amazon_q`, `claude`, `codex`, `copilot`, `crush`, `cursor`, `gemini`, `grok`, `opencode`, `pi`, `qwen`.
+Built-in tools: `aider`, `amazon_q`, `claude`, `codex`, `copilot`, `crush`, `cursor`, `gemini`, `grok`, `opencode`, `pi`, `qwen`, `rovo`.
 
 ## tmux and zellij
 
