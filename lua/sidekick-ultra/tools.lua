@@ -72,6 +72,15 @@ local BUILTIN = {
   opencode = { cmd = { "opencode" }, url = "https://github.com/sst/opencode", env = { OPENCODE_THEME = "system" } },
   pi = { cmd = { "pi" }, url = "https://github.com/badlogic/pi-mono" },
   qwen = { cmd = { "qwen" }, url = "https://github.com/QwenLM/qwen-code", location = "escaped", mux_focus = true },
+  rovo = {
+    cmd = { "rovo" },
+    url = "https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta",
+    -- The launcher can exec either binary.
+    is_proc = function(proc)
+      local program = stem(proc.cmd)
+      return program == "rovo" or program == "atlassian_cli_rovodev"
+    end,
+  },
 }
 
 local ALLOWED = { cmd = true, env = true, is_proc = true, location = true, mux_focus = true, url = true }

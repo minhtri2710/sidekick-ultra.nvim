@@ -71,6 +71,18 @@ describe("tools", function()
       expect.equality(matches("gemini", "gemini-cli"), false)
     end)
 
+    it("launches Rovo CLI and matches either of its program names", function()
+      expect.equality(tools.get("rovo").cmd, { "rovo" })
+      expect.equality(matches("rovo", "rovo"), true)
+      expect.equality(matches("rovo", "atlassian_cli_rovodev"), true)
+      expect.equality(matches("rovo", "acli"), false)
+      expect.equality(matches("rovo", "rovo-helper"), false)
+      expect.equality(matches("rovo", "atlassian_cli_rovodev.exe"), false)
+      exec.WINDOWS = true
+      expect.equality(matches("rovo", "ROVO.EXE"), true)
+      expect.equality(matches("rovo", "atlassian_cli_rovodev.exe"), true)
+    end)
+
     -- On Windows an executable extension names the same program; elsewhere it is part of the name.
     -- Windows names ignore case: Claude.exe is claude, and a shim MyTool.cmd runs mytool (herdr lowercases it).
     it("drops an executable extension and ignores case, on either side, on Windows only", function()
